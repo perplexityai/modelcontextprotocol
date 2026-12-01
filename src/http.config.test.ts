@@ -107,6 +107,24 @@ describe("HTTP transport configuration", () => {
       );
     });
 
+    it("allows the headers MCP clients send after initialize", async () => {
+      await start({ allowedOrigins: ["https://app.example"] });
+
+      const preflight = await fetch(`${baseUrl}/mcp`, {
+        method: "OPTIONS",
+        headers: {
+          Origin: "https://app.example",
+          "Access-Control-Request-Method": "POST",
+          "Access-Control-Request-Headers": "content-type,mcp-protocol-version,last-event-id",
+        },
+      });
+
+      const allowed = preflight.headers.get("access-control-allow-headers")?.toLowerCase().split(",");
+      expect(allowed).toEqual(
+        expect.arrayContaining(["content-type", "mcp-protocol-version", "last-event-id"]),
+      );
+    });
+
     it("does not allow a non-allowlisted origin even when others are allowlisted", async () => {
       await start({ allowedOrigins: ["https://app.example"] });
 
@@ -380,6 +398,26 @@ describe("HTTP transport configuration", () => {
       expect(second.status).toBe(200);
       const data = await second.json();
       expect(data.result.tools).toHaveLength(5);
+    });
+
+    it("accepts request bodies over 100kb", async () => {
+      await start();
+
+      const response = await fetch(`${baseUrl}/mcp`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json, text/event-stream",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/list",
+          params: { _meta: { padding: "x".repeat(200_000) } },
+        }),
+      });
+
+      expect(response.status).toBe(200);
     });
 
     it("serves the health endpoint", async () => {

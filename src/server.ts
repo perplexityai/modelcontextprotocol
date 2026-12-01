@@ -16,6 +16,7 @@ import type {
   SearchType,
   UndiciRequestOptions
 } from "./types.js";
+import { logger } from "./logger.js";
 import { AgentResponseSchema, ContextResponseSchema, SearchResponseSchema } from "./validation.js";
 
 export type { ApiKeyProvider, PerplexityServerOptions } from "./types.js";
@@ -36,14 +37,27 @@ export function getProxyUrl(): string | undefined {
          undefined;
 }
 
+// Reused across requests: each agent owns a connection pool that stays open
+// until it is closed.
+let cachedProxy: { url: string; agent: ProxyAgent } | undefined;
+
+function getProxyAgent(url: string): ProxyAgent {
+  if (cachedProxy?.url !== url) {
+    const previous = cachedProxy;
+    cachedProxy = { url, agent: new ProxyAgent(url) };
+    // close() lets requests in flight on the old proxy finish.
+    void previous?.agent.close().catch(() => {});
+  }
+  return cachedProxy.agent;
+}
+
 export async function proxyAwareFetch(url: string, options: RequestInit = {}): Promise<Response> {
   const proxyUrl = getProxyUrl();
 
   if (proxyUrl) {
-    const proxyAgent = new ProxyAgent(proxyUrl);
     const undiciOptions: UndiciRequestOptions = {
       ...options,
-      dispatcher: proxyAgent,
+      dispatcher: getProxyAgent(proxyUrl),
     };
     const response = await undiciFetch(url, undiciOptions);
     return response as unknown as Response;
@@ -71,11 +85,63 @@ export function validateMessages(messages: unknown, toolName: string): asserts m
   }
 }
 
+const DEFAULT_TIMEOUT_MS = 300_000;
+// setTimeout fires after 1ms for delays that do not fit a signed 32-bit integer.
+const MAX_TIMEOUT_MS = 2_147_483_647;
+
+// Read fresh on each call to respect env var changes.
+function getTimeoutMs(): number {
+  const raw = process.env.PERPLEXITY_TIMEOUT_MS;
+  if (!raw) return DEFAULT_TIMEOUT_MS;
+  const timeoutMs = Math.floor(Number(raw));
+  if (!(timeoutMs > 0)) {
+    logger.error("Ignoring invalid PERPLEXITY_TIMEOUT_MS", { value: raw, using: DEFAULT_TIMEOUT_MS });
+    return DEFAULT_TIMEOUT_MS;
+  }
+  return Math.min(timeoutMs, MAX_TIMEOUT_MS);
+}
+
+/**
+ * Run an upstream call, response body included, under PERPLEXITY_TIMEOUT_MS
+ * and the caller's abort signal. Headers can arrive long before the body, so a
+ * headers-only timeout would leave a stalled body unbounded.
+ */
+async function withDeadline<T>(
+  callerSignal: AbortSignal | undefined,
+  run: (signal: AbortSignal) => Promise<T>,
+): Promise<T> {
+  const timeoutMs = getTimeoutMs();
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  const timeoutId = setTimeout(abort, timeoutMs);
+  if (callerSignal?.aborted) {
+    abort();
+  } else {
+    callerSignal?.addEventListener("abort", abort, { once: true });
+  }
+
+  try {
+    return await run(controller.signal);
+  } catch (error) {
+    if (callerSignal?.aborted) {
+      throw new Error("Request cancelled");
+    }
+    if (controller.signal.aborted) {
+      throw new Error(`Request timeout: Perplexity API did not respond within ${timeoutMs}ms. Consider increasing PERPLEXITY_TIMEOUT_MS.`);
+    }
+    throw error;
+  } finally {
+    clearTimeout(timeoutId);
+    callerSignal?.removeEventListener("abort", abort);
+  }
+}
+
+/** POST to the API. Callers bound the request and the body read with withDeadline. */
 async function makeApiRequest(
   endpoint: string,
   body: Record<string, unknown>,
   serviceOrigin: string | undefined,
-  signal?: AbortSignal,
+  signal: AbortSignal,
   apiKey?: ApiKeyProvider,
 ): Promise<Response> {
   // A configured provider fully replaces the env var: falling back would let
@@ -93,22 +159,9 @@ async function makeApiRequest(
     }
   }
 
-  // Read timeout fresh each time to respect env var changes
-  const TIMEOUT_MS = parseInt(process.env.PERPLEXITY_TIMEOUT_MS || "300000", 10);
-
   // Append to the base path so a query string in the base URL is preserved.
   const url = new URL(PERPLEXITY_BASE_URL);
   url.pathname = `${url.pathname.replace(/\/$/, "")}/${endpoint}`;
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), TIMEOUT_MS);
-  // An abort from the caller's signal also tears down an in-flight body stream.
-  if (signal) {
-    if (signal.aborted) {
-      controller.abort();
-    } else {
-      signal.addEventListener("abort", () => controller.abort(), { once: true });
-    }
-  }
 
   let response;
   try {
@@ -126,20 +179,15 @@ async function makeApiRequest(
       method: "POST",
       headers,
       body: JSON.stringify(body),
-      signal: controller.signal,
+      signal,
     });
   } catch (error) {
-    clearTimeout(timeoutId);
-    if (error instanceof Error && error.name === "AbortError") {
-      if (signal?.aborted) {
-        // The caller knows whether its signal meant cancellation or deadline.
-        throw error;
-      }
-      throw new Error(`Request timeout: Perplexity API did not respond within ${TIMEOUT_MS}ms. Consider increasing PERPLEXITY_TIMEOUT_MS.`);
+    if (signal.aborted) {
+      // withDeadline knows whether this was cancellation or the deadline.
+      throw error;
     }
     throw new Error(`Network error while calling Perplexity API: ${error}`);
   }
-  clearTimeout(timeoutId);
 
   if (!response.ok) {
     let errorText;
@@ -156,10 +204,34 @@ async function makeApiRequest(
   return response;
 }
 
+/** Call a JSON endpoint and validate its response. */
+async function requestJson<T>(
+  apiName: string,
+  endpoint: string,
+  body: Record<string, unknown>,
+  parse: (json: unknown) => T,
+  serviceOrigin: string | undefined,
+  apiKey: ApiKeyProvider | undefined,
+  callerSignal: AbortSignal | undefined,
+): Promise<T> {
+  return withDeadline(callerSignal, async (signal) => {
+    const response = await makeApiRequest(endpoint, body, serviceOrigin, signal, apiKey);
+    try {
+      return parse(await response.json());
+    } catch (error) {
+      if (signal.aborted) {
+        throw error;
+      }
+      throw new Error(`Failed to parse JSON response from Perplexity ${apiName} API: ${error}`);
+    }
+  });
+}
+
 /** Best-effort cancellation of an agent run so an abandoned request stops billing. */
 export async function cancelAgentResponse(responseId: string, serviceOrigin?: string, apiKey?: ApiKeyProvider): Promise<void> {
   try {
-    await makeApiRequest(`v1/agent/${encodeURIComponent(responseId)}/cancel`, {}, serviceOrigin, undefined, apiKey);
+    await withDeadline(undefined, (signal) =>
+      makeApiRequest(`v1/agent/${encodeURIComponent(responseId)}/cancel`, {}, serviceOrigin, signal, apiKey));
   } catch {
     // The run may already be terminal; nothing actionable either way.
   }
@@ -437,37 +509,11 @@ export async function performAgentResponse(
     ...(webSearchTool && { tools: [webSearchTool] }),
   };
 
-  // PERPLEXITY_TIMEOUT_MS bounds the whole call, not just time-to-headers:
-  // streamed responses return headers immediately, so a headers-only timeout
-  // would never fire.
-  const TIMEOUT_MS = parseInt(process.env.PERPLEXITY_TIMEOUT_MS || "300000", 10);
-  const deadline = new AbortController();
-  const timeoutId = setTimeout(() => deadline.abort(), TIMEOUT_MS);
-  const abortDeadline = () => deadline.abort();
-  if (hooks?.signal) {
-    if (hooks.signal.aborted) {
-      deadline.abort();
-    } else {
-      hooks.signal.addEventListener("abort", abortDeadline, { once: true });
-    }
-  }
-
-  try {
-    const response = await makeApiRequest("v1/agent", body, serviceOrigin, deadline.signal, apiKey);
-    const agentResponse = await consumeAgentStream(response, hooks, serviceOrigin, deadline.signal, apiKey);
+  return withDeadline(hooks?.signal, async (signal) => {
+    const response = await makeApiRequest("v1/agent", body, serviceOrigin, signal, apiKey);
+    const agentResponse = await consumeAgentStream(response, hooks, serviceOrigin, signal, apiKey);
     return formatAgentResponseText(agentResponse);
-  } catch (error) {
-    if (hooks?.signal?.aborted) {
-      throw new Error("Request cancelled");
-    }
-    if (deadline.signal.aborted) {
-      throw new Error(`Request timeout: Perplexity API did not respond within ${TIMEOUT_MS}ms. Consider increasing PERPLEXITY_TIMEOUT_MS.`);
-    }
-    throw error;
-  } finally {
-    clearTimeout(timeoutId);
-    hooks?.signal?.removeEventListener("abort", abortDeadline);
-  }
+  });
 }
 
 export function formatSearchResults(data: SearchResponse): string {
@@ -503,6 +549,7 @@ export async function performSearch(
   filters?: SearchOptions,
   serviceOrigin?: string,
   apiKey?: ApiKeyProvider,
+  signal?: AbortSignal,
 ): Promise<string> {
   const body: Record<string, unknown> = {
     query: query,
@@ -514,15 +561,9 @@ export async function performSearch(
     ...(filters?.search_type && { search_type: filters.search_type }),
   };
 
-  const response = await makeApiRequest("search", body, serviceOrigin, undefined, apiKey);
-
-  let data: SearchResponse;
-  try {
-    const json = await response.json();
-    data = SearchResponseSchema.parse(json);
-  } catch (error) {
-    throw new Error(`Failed to parse JSON response from Perplexity Search API: ${error}`);
-  }
+  const data = await requestJson<SearchResponse>(
+    "Search", "search", body, (json) => SearchResponseSchema.parse(json), serviceOrigin, apiKey, signal,
+  );
 
   return formatSearchResults(data);
 }
@@ -599,15 +640,9 @@ export async function performContext(
   // The request is the Context API body as given: no local defaults, so a
   // parameter that is not set gets the API default. The signal is passed
   // because one call can run for the full timeout_ms plus criteria scoring.
-  const response = await makeApiRequest("v1/context", { ...request }, serviceOrigin, signal, apiKey);
-
-  let data: ContextResponse;
-  try {
-    const json = await response.json();
-    data = ContextResponseSchema.parse(json);
-  } catch (error) {
-    throw new Error(`Failed to parse JSON response from Perplexity Context API: ${error}`);
-  }
+  const data = await requestJson<ContextResponse>(
+    "Context", "v1/context", { ...request }, (json) => ContextResponseSchema.parse(json), serviceOrigin, apiKey, signal,
+  );
 
   return formatContextResults(data);
 }
@@ -875,7 +910,7 @@ export function createPerplexityServer(serviceOrigin?: string, serverOptions?: P
         destructiveHint: false,
       },
     },
-    async (args: any) => {
+    async (args: any, extra: any) => {
       const { query, max_results, max_tokens_per_page, country, search_recency_filter, search_domain_filter, search_type } = args as {
         query: string;
         max_results?: number;
@@ -894,7 +929,7 @@ export function createPerplexityServer(serviceOrigin?: string, serverOptions?: P
         ...(search_type && { search_type }),
       };
 
-      const result = await performSearch(query, maxResults, maxTokensPerPage, countryCode, filters, serviceOrigin, serverOptions?.apiKey);
+      const result = await performSearch(query, maxResults, maxTokensPerPage, countryCode, filters, serviceOrigin, serverOptions?.apiKey, extra?.signal);
       return {
         content: [{ type: "text" as const, text: result }],
         structuredContent: { results: result },

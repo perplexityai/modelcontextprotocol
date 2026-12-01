@@ -1,4 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { createServer, type Server } from "node:http";
+import { connect, type AddressInfo } from "node:net";
 import {
   extractAgentText,
   formatAgentResponseText,
@@ -304,6 +306,40 @@ describe("Server Utility Functions", () => {
       }
 
       expect(global.fetch).not.toHaveBeenCalled();
+    });
+
+    it("should reuse proxy connections across requests", async () => {
+      const listen = (server: Server) =>
+        new Promise<number>((resolve) => {
+          server.listen(0, "127.0.0.1", () => resolve((server.address() as AddressInfo).port));
+        });
+      const target = createServer((_req, res) => res.end("ok"));
+      const targetPort = await listen(target);
+      let tunnels = 0;
+      const proxy = createServer();
+      proxy.on("connect", (_req, socket) => {
+        tunnels += 1;
+        const upstream = connect(targetPort, "127.0.0.1", () => {
+          socket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+          upstream.pipe(socket).pipe(upstream);
+        });
+        upstream.on("error", () => socket.destroy());
+        socket.on("error", () => upstream.destroy());
+      });
+      process.env.PERPLEXITY_PROXY = `http://127.0.0.1:${await listen(proxy)}`;
+
+      try {
+        for (let i = 0; i < 10; i++) {
+          const response = await proxyAwareFetch(`http://127.0.0.1:${targetPort}/`);
+          expect(await response.text()).toBe("ok");
+        }
+        // The pool may open a spare connection, but not one per request.
+        expect(tunnels).toBeLessThanOrEqual(3);
+      } finally {
+        target.closeAllConnections();
+        target.close();
+        proxy.close();
+      }
     });
 
     it("should pass through request options to native fetch", async () => {

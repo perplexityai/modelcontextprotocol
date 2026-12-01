@@ -93,7 +93,9 @@ export function createHttpApp(options: HttpAppOptions): Express {
         return callback(new CorsOriginNotAllowedError(origin));
       },
       exposedHeaders: ["Mcp-Session-Id", "mcp-protocol-version"],
-      allowedHeaders: ["Content-Type", "mcp-session-id"],
+      // MCP clients send mcp-protocol-version on every request after initialize,
+      // and last-event-id when resuming a stream.
+      allowedHeaders: ["Content-Type", "mcp-session-id", "mcp-protocol-version", "last-event-id"],
     }),
   );
 
@@ -124,7 +126,8 @@ export function createHttpApp(options: HttpAppOptions): Express {
     },
   );
 
-  app.use(express.json());
+  // The 100kb default rejects long conversations.
+  app.use(express.json({ limit: "4mb" }));
 
   app.all("/mcp", async (req, res) => {
     try {

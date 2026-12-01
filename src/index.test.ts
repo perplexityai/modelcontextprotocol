@@ -706,6 +706,19 @@ describe("Perplexity MCP Server", () => {
       );
     });
 
+    it("should accept a null snippet", async () => {
+      global.fetch = vi.fn().mockResolvedValue(
+        new Response(JSON.stringify({
+          results: [{ title: "No snippet", url: "https://example.com", snippet: null }],
+        }))
+      );
+
+      const result = await performSearch("null snippet");
+
+      expect(result).toContain("No snippet");
+      expect(result).not.toContain("null");
+    });
+
     it("should successfully perform search", async () => {
       const mockResponse = {
         results: [
@@ -804,6 +817,63 @@ describe("Perplexity MCP Server", () => {
         "Unable to parse error response"
       );
     });
+  });
+
+  describe("request deadline", () => {
+    // Headers arrive at once, then the body stalls until the request is aborted.
+    function stalledBodyFetch() {
+      return vi.fn().mockImplementation(async (_url, options) => {
+        const signal = options?.signal as AbortSignal;
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode("{"));
+              signal.addEventListener("abort", () => {
+                controller.error(new DOMException("The operation was aborted.", "AbortError"));
+              });
+            },
+          })
+        );
+      });
+    }
+
+    it.each([
+      ["search", () => performSearch("stalled")],
+      ["context", () => performContext({ urls: ["https://example.com"] })],
+    ])("should time out a stalled %s response body", async (_name, call) => {
+      process.env.PERPLEXITY_TIMEOUT_MS = "50";
+      global.fetch = stalledBodyFetch();
+
+      await expect(call()).rejects.toThrow("Request timeout");
+    }, 2000);
+
+    it("should report cancellation while the body is being read", async () => {
+      global.fetch = stalledBodyFetch();
+      const abortController = new AbortController();
+      setTimeout(() => abortController.abort(), 20);
+
+      await expect(
+        performContext({ urls: ["https://example.com"] }, undefined, undefined, abortController.signal)
+      ).rejects.toThrow("Request cancelled");
+    }, 2000);
+
+    it.each(["abc", "5m", "0", "-1", "${PERPLEXITY_TIMEOUT_MS}", "3000000000"])(
+      "should not abort early when PERPLEXITY_TIMEOUT_MS is %s",
+      async (value) => {
+        process.env.PERPLEXITY_TIMEOUT_MS = value;
+        vi.spyOn(console, "error").mockImplementation(() => {});
+        global.fetch = vi.fn().mockImplementation((_url, options) =>
+          new Promise((resolve, reject) => {
+            (options.signal as AbortSignal).addEventListener("abort", () => {
+              reject(new DOMException("The operation was aborted.", "AbortError"));
+            });
+            setTimeout(() => resolve(new Response('{"results":[]}')), 60);
+          })
+        );
+
+        expect(await performSearch("slow")).toContain("Found 0 search results");
+      }
+    );
   });
 
   describe("performContext", () => {

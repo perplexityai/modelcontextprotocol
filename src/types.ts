@@ -64,7 +64,7 @@ export interface AgentResponse {
 export interface SearchResult {
   title: string;
   url: string;
-  snippet?: string;
+  snippet?: string | null;
   date?: string | null;
   last_updated?: string | null;
   score?: number;

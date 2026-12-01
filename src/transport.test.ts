@@ -522,7 +522,10 @@ describe("Transport Integration Tests", () => {
       }
     });
 
-    it("should abort the upstream context request when the client cancels the call", async () => {
+    it.each([
+      ["perplexity_context", { urls: ["https://example.com"] }],
+      ["perplexity_search", { query: "test" }],
+    ])("should abort the upstream %s request when the client cancels the call", async (name, args) => {
       let upstreamSignal: AbortSignal | undefined;
       global.fetch = vi.fn().mockImplementation((_url, init: RequestInit) => {
         upstreamSignal = init.signal ?? undefined;
@@ -537,7 +540,7 @@ describe("Transport Integration Tests", () => {
       try {
         const cancel = new AbortController();
         const call = client.callTool(
-          { name: "perplexity_context", arguments: { urls: ["https://example.com"] } },
+          { name, arguments: args },
           undefined,
           { signal: cancel.signal }
         );
