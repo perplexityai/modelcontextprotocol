@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 
+import { basename } from "node:path";
+import { pathToFileURL } from "node:url";
 import express, { type Express } from "express";
 import cors from "cors";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
@@ -237,10 +239,12 @@ function main(): void {
 }
 
 // Only auto-start when invoked as a script (preserves test importability).
+// argv[1] is a native path, so it has backslashes and a drive letter on Windows.
+const entryPath = process.argv[1];
 const invokedAsScript =
-  import.meta.url === `file://${process.argv[1]}` ||
-  process.argv[1]?.endsWith("/http.js") ||
-  process.argv[1]?.endsWith("/http.ts");
+  entryPath !== undefined &&
+  (import.meta.url === pathToFileURL(entryPath).href ||
+    ["http.js", "http.ts"].includes(basename(entryPath)));
 
 if (invokedAsScript) {
   main();

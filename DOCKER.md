@@ -22,17 +22,19 @@ docker build -t perplexity-mcp-server .
 The Docker container runs in HTTP mode by default, making it accessible via HTTP requests:
 
 ```bash
-docker run --rm -p 8080:8080 -e PERPLEXITY_API_KEY=your_key_here perplexity-mcp-server
+docker run --rm -p 127.0.0.1:8080:8080 -e PERPLEXITY_API_KEY=your_key_here perplexity-mcp-server
 ```
 
 The server will be accessible at `http://localhost:8080/mcp`
+
+> **Warning**: The image binds to `0.0.0.0` inside the container, and the server does not authenticate callers. Keep the `127.0.0.1:` prefix on `-p`: without it, anyone who can reach the host port can use your API key. See [SECURITY.md](SECURITY.md).
 
 ### With Custom Timeout
 
 Set a custom timeout for requests (default is 5 minutes):
 
 ```bash
-docker run --rm -p 8080:8080 \
+docker run --rm -p 127.0.0.1:8080:8080 \
   -e PERPLEXITY_API_KEY=your_key_here \
   -e PERPLEXITY_TIMEOUT_MS=600000 \
   perplexity-mcp-server
@@ -43,7 +45,7 @@ docker run --rm -p 8080:8080 \
 If you're behind a corporate proxy, configure it:
 
 ```bash
-docker run --rm -p 8080:8080 \
+docker run --rm -p 127.0.0.1:8080:8080 \
   -e PERPLEXITY_API_KEY=your_key_here \
   -e PERPLEXITY_PROXY=https://your-proxy-host:8080 \
   perplexity-mcp-server
@@ -52,7 +54,7 @@ docker run --rm -p 8080:8080 \
 Or with authentication:
 
 ```bash
-docker run --rm -p 8080:8080 \
+docker run --rm -p 127.0.0.1:8080:8080 \
   -e PERPLEXITY_API_KEY=your_key_here \
   -e PERPLEXITY_PROXY=https://username:password@your-proxy-host:8080 \
   perplexity-mcp-server
@@ -72,7 +74,7 @@ PORT=8080
 Then run:
 
 ```bash
-docker run --rm -p 8080:8080 --env-file .env perplexity-mcp-server
+docker run --rm -p 127.0.0.1:8080:8080 --env-file .env perplexity-mcp-server
 ```
 
 ## Integration with MCP Clients

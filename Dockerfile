@@ -20,6 +20,8 @@ COPY --from=builder /app/package.json /app/package.json
 COPY --from=builder /app/package-lock.json /app/package-lock.json
 
 ENV NODE_ENV=production
+# Published ports cannot reach a loopback-only listener inside the container.
+ENV BIND_ADDRESS=0.0.0.0
 
 RUN npm ci --ignore-scripts --omit-dev
 

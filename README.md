@@ -138,7 +138,7 @@ For cloud or shared deployments, run the server in HTTP mode.
 
 ```bash
 docker build -t perplexity-mcp-server .
-docker run -p 8080:8080 -e PERPLEXITY_API_KEY=your_key_here perplexity-mcp-server
+docker run -p 127.0.0.1:8080:8080 -e PERPLEXITY_API_KEY=your_key_here perplexity-mcp-server
 ```
 
 #### Node.js
