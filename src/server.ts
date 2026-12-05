@@ -422,7 +422,9 @@ export async function performAgentResponse(
   hooks?: AgentCallHooks,
   apiKey?: ApiKeyProvider,
 ): Promise<string> {
-  const webSearchTool = buildWebSearchTool(options);
+  // Listing web_search makes it directly callable, so research keeps citations and search progress.
+  const webSearchTool = buildWebSearchTool(options) ??
+    (preset === RESEARCH_PRESET ? { type: "web_search" } : undefined);
 
   const body: Record<string, unknown> = {
     preset,
