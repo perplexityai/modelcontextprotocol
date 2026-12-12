@@ -692,7 +692,7 @@ describe("Transport Integration Tests", () => {
       }
     });
 
-    it("should route each tool to its documented preset", async () => {
+    it("should route each tool to its documented preset and request direct search only for research", async () => {
       const cases: Array<{ tool: string; preset: string }> = [
         { tool: "perplexity_ask", preset: ASK_PRESET },
         { tool: "perplexity_reason", preset: REASON_PRESET },
@@ -712,6 +712,9 @@ describe("Transport Integration Tests", () => {
             (global.fetch as ReturnType<typeof vi.fn>).mock.calls[0][1].body as string
           );
           expect(upstreamBody.preset).toBe(preset);
+          expect(upstreamBody.tools).toEqual(
+            tool === "perplexity_research" ? [{ type: "web_search" }] : undefined
+          );
           expect(
             (global.fetch as ReturnType<typeof vi.fn>).mock.calls[0][0]
           ).toBe("https://api.perplexity.ai/v1/agent");
