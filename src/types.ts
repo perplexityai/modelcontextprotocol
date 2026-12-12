@@ -35,7 +35,7 @@ export interface AgentOutputItem {
   type: string;
   // "message" items
   role?: string | null;
-  content?: AgentContentPart[] | null;
+  content?: AgentContentPart[] | string | null;
   // "search_results" items
   results?: AgentSearchResult[] | null;
 }
@@ -137,6 +137,8 @@ export type SearchType = "web" | "fast";
 export interface SearchOptions extends Pick<AgentToolOptions, "search_recency_filter" | "search_domain_filter"> {
   search_type?: SearchType;
 }
+
+export type EffortLevel = "fast" | "low" | "medium" | "high" | "xhigh" | "ultra";
 
 export interface AgentToolOptions {
   search_recency_filter?: "hour" | "day" | "week" | "month" | "year";

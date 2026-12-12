@@ -40,6 +40,11 @@ function agentSseResponse(text: string): Response {
   return { ok: true, body: stream } as unknown as Response;
 }
 
+// The effort level is sent as `preset` until #163 renames the field to `effort`.
+function sentEffort(body: Record<string, unknown>): unknown {
+  return body.effort ?? body.preset;
+}
+
 async function connectInMemoryClient(serverOptions?: PerplexityServerOptions) {
   const server = createPerplexityServer(undefined, serverOptions);
   const client = new Client({ name: "test-client", version: "1.0.0" });
@@ -590,6 +595,105 @@ describe("Transport Integration Tests", () => {
 
         expect(result.isError).toBe(true);
         expect(result.content[0].text).toContain("API key provider returned no key");
+        expect(global.fetch).not.toHaveBeenCalled();
+      } finally {
+        await client.close();
+        await server.close();
+      }
+    });
+
+    it("should send the requested effort level for each Agent API tool", async () => {
+      const levels = ["fast", "low", "medium", "high", "xhigh", "ultra"];
+      for (const tool of ["perplexity_ask", "perplexity_reason", "perplexity_research"]) {
+        for (const effort of levels) {
+          global.fetch = vi.fn().mockResolvedValue(agentSseResponse("ok"));
+          const { client, server } = await connectInMemoryClient();
+          try {
+            const result: any = await client.callTool({
+              name: tool,
+              arguments: { messages: [{ role: "user", content: "test" }], effort },
+            });
+            expect(result.isError).toBeFalsy();
+            const upstreamBody = JSON.parse(
+              (global.fetch as ReturnType<typeof vi.fn>).mock.calls[0][1].body as string
+            );
+            expect(sentEffort(upstreamBody)).toBe(effort);
+            // Only the high effort level needs web_search listed to keep citations.
+            expect(upstreamBody.tools).toEqual(effort === "high" ? [{ type: "web_search" }] : undefined);
+          } finally {
+            await client.close();
+            await server.close();
+          }
+        }
+      }
+    });
+
+    it("should reject an unknown effort level without calling the Agent API", async () => {
+      global.fetch = vi.fn();
+      const { client, server } = await connectInMemoryClient();
+      try {
+        const result: any = await client.callTool({
+          name: "perplexity_research",
+          arguments: { messages: [{ role: "user", content: "test" }], effort: "turbo" },
+        });
+        expect(result.isError).toBe(true);
+        expect(result.content[0].text).toContain("Invalid enum value");
+        expect(global.fetch).not.toHaveBeenCalled();
+      } finally {
+        await client.close();
+        await server.close();
+      }
+    });
+
+    it("should map research search options onto the web_search tool", async () => {
+      global.fetch = vi.fn().mockResolvedValue(agentSseResponse("ok"));
+      const { client, server } = await connectInMemoryClient();
+      try {
+        const result: any = await client.callTool({
+          name: "perplexity_research",
+          arguments: {
+            messages: [{ role: "user", content: "test" }],
+            effort: "ultra",
+            search_recency_filter: "month",
+            search_domain_filter: ["arxiv.org", "-reddit.com"],
+            search_context_size: "high",
+            max_tokens: 120000,
+            max_tokens_per_page: 20000,
+          },
+        });
+        expect(result.isError).toBeFalsy();
+        const upstreamBody = JSON.parse(
+          (global.fetch as ReturnType<typeof vi.fn>).mock.calls[0][1].body as string
+        );
+        expect(sentEffort(upstreamBody)).toBe("ultra");
+        // search_context_size is not part of the research schema, so it is dropped.
+        expect(upstreamBody.tools).toEqual([
+          {
+            type: "web_search",
+            filters: { search_recency_filter: "month", search_domain_filter: ["arxiv.org", "-reddit.com"] },
+            max_tokens: 120000,
+            max_tokens_per_page: 20000,
+          },
+        ]);
+      } finally {
+        await client.close();
+        await server.close();
+      }
+    });
+
+    it.each([
+      ["max_tokens", 120001, "Number must be less than or equal to 120000"],
+      ["max_tokens_per_page", 20001, "Number must be less than or equal to 20000"],
+    ])("should reject research %s above the Agent API limit", async (field, value, message) => {
+      global.fetch = vi.fn();
+      const { client, server } = await connectInMemoryClient();
+      try {
+        const result: any = await client.callTool({
+          name: "perplexity_research",
+          arguments: { messages: [{ role: "user", content: "test" }], [field]: value },
+        });
+        expect(result.isError).toBe(true);
+        expect(result.content[0].text).toContain(message);
         expect(global.fetch).not.toHaveBeenCalled();
       } finally {
         await client.close();
