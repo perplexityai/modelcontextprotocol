@@ -766,6 +766,44 @@ describe("Perplexity MCP Server", () => {
       );
     });
 
+    it("should send a query array and the Search API filters", async () => {
+      global.fetch = vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({ results: [], server_time: "0.090s" }),
+      } as Response);
+
+      const result = await performSearch(["first query", "second query"], 30, 1, undefined, {
+        search_type: "people",
+        search_language_filter: ["en"],
+        search_after_date_filter: "01/01/2026",
+        search_before_date_filter: "12/01/2026",
+        last_updated_after_filter: "02/01/2026",
+        last_updated_before_filter: "12/10/2026",
+        snapshot_as_of: "2026-11-01T00:00:00Z",
+        display_server_time: true,
+      });
+
+      expect(result).toContain("Server time: 0.090s");
+      expect(global.fetch).toHaveBeenCalledWith(
+        SEARCH_URL,
+        expect.objectContaining({
+          body: JSON.stringify({
+            query: ["first query", "second query"],
+            max_results: 30,
+            max_tokens_per_page: 1,
+            search_type: "people",
+            search_language_filter: ["en"],
+            search_after_date_filter: "01/01/2026",
+            search_before_date_filter: "12/01/2026",
+            last_updated_after_filter: "02/01/2026",
+            last_updated_before_filter: "12/10/2026",
+            snapshot_as_of: "2026-11-01T00:00:00Z",
+            display_server_time: true,
+          }),
+        })
+      );
+    });
+
     it("should handle search API errors", async () => {
       global.fetch = vi.fn().mockResolvedValue({
         ok: false,
@@ -817,12 +855,13 @@ describe("Perplexity MCP Server", () => {
       const request = {
         urls: ["https://example.com/a", "https://example.com/b"],
         formats: ["markdown", "html", "links", "highlights"] as const,
-        highlights: { query: "pricing", max_tokens_per_url: 64 },
+        highlights: { query: "pricing", max_tokens_per_url: 64, subqueries: ["plans"] },
+        markdown: { inline_links: true },
         if_modified_since: "Thu, 03 Dec 1992 08:37:20 GMT",
         max_age_seconds: 0,
         cache_only: false,
         snapshot_as_of: "2026-11-01T00:00:00Z",
-        timeout_ms: 110000,
+        timeout_ms: 120000,
         criteria: {
           is_docs: {
             type: "noul" as const,

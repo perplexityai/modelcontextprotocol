@@ -68,6 +68,7 @@ export const SearchResponseSchema = z.object({
   results: z.array(SearchResultSchema),
   query: z.string().optional(),
   usage: SearchUsageSchema.optional(),
+  server_time: z.string().nullish(),
 });
 
 // Context API response schemas. Lenient like the Agent schemas: metadata has

@@ -78,10 +78,11 @@ export interface SearchResponse {
   results: SearchResult[];
   query?: string;
   usage?: SearchUsage;
+  server_time?: string | null;
 }
 
 export interface SearchRequestBody {
-  query: string;
+  query: string | string[];
   max_results: number;
   max_tokens_per_page: number;
   country?: string;
@@ -99,7 +100,8 @@ export interface ContextCriteriaQuestion {
 export interface ContextRequestBody {
   urls: string[];
   formats?: ContextFormat[];
-  highlights?: { query: string; max_tokens_per_url?: number };
+  highlights?: { query: string; max_tokens_per_url?: number; subqueries?: string[] };
+  markdown?: { inline_links?: boolean };
   if_modified_since?: string;
   max_age_seconds?: number;
   cache_only?: boolean;
@@ -132,10 +134,17 @@ export interface ContextResponse {
   usage?: ContextUsage | null;
 }
 
-export type SearchType = "web" | "fast";
+export type SearchType = "web" | "fast" | "people";
 
 export interface SearchOptions extends Pick<AgentToolOptions, "search_recency_filter" | "search_domain_filter"> {
   search_type?: SearchType;
+  search_language_filter?: string[];
+  search_after_date_filter?: string;
+  search_before_date_filter?: string;
+  last_updated_after_filter?: string;
+  last_updated_before_filter?: string;
+  snapshot_as_of?: string;
+  display_server_time?: boolean;
 }
 
 export interface AgentToolOptions {
