@@ -692,14 +692,14 @@ describe("Transport Integration Tests", () => {
       }
     });
 
-    it("should route each tool to its documented preset and request direct search only for research", async () => {
-      const cases: Array<{ tool: string; preset: string }> = [
-        { tool: "perplexity_ask", preset: ASK_PRESET },
-        { tool: "perplexity_reason", preset: REASON_PRESET },
-        { tool: "perplexity_research", preset: RESEARCH_PRESET },
+    it("should route each tool to its documented effort level and request direct search only for research", async () => {
+      const cases: Array<{ tool: string; effort: string }> = [
+        { tool: "perplexity_ask", effort: ASK_PRESET },
+        { tool: "perplexity_reason", effort: REASON_PRESET },
+        { tool: "perplexity_research", effort: RESEARCH_PRESET },
       ];
 
-      for (const { tool, preset } of cases) {
+      for (const { tool, effort } of cases) {
         global.fetch = vi.fn().mockResolvedValue(agentSseResponse("ok"));
         const { client, server } = await connectInMemoryClient();
         try {
@@ -711,7 +711,8 @@ describe("Transport Integration Tests", () => {
           const upstreamBody = JSON.parse(
             (global.fetch as ReturnType<typeof vi.fn>).mock.calls[0][1].body as string
           );
-          expect(upstreamBody.preset).toBe(preset);
+          expect(upstreamBody.effort).toBe(effort);
+          expect(upstreamBody).not.toHaveProperty("preset");
           expect(upstreamBody.tools).toEqual(
             tool === "perplexity_research" ? [{ type: "web_search" }] : undefined
           );
