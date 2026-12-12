@@ -631,6 +631,141 @@ describe("Transport Integration Tests", () => {
       }
     });
 
+    it.each([
+      [
+        "people search with the maximum result count and page budget",
+        { query: ["staff engineer", "research scientist"], search_type: "people", max_results: 50, max_tokens_per_page: 1_000_000 },
+        { query: ["staff engineer", "research scientist"], max_results: 50, max_tokens_per_page: 1_000_000, search_type: "people" },
+      ],
+      [
+        "the language and date filters",
+        {
+          query: "test",
+          max_tokens_per_page: 1,
+          search_language_filter: ["en", "fr"],
+          search_after_date_filter: "01/01/2026",
+          search_before_date_filter: "12/01/2026",
+          last_updated_after_filter: "02/01/2026",
+          last_updated_before_filter: "12/10/2026",
+          display_server_time: false,
+        },
+        {
+          query: "test",
+          max_results: 10,
+          max_tokens_per_page: 1,
+          search_language_filter: ["en", "fr"],
+          search_after_date_filter: "01/01/2026",
+          search_before_date_filter: "12/01/2026",
+          last_updated_after_filter: "02/01/2026",
+          last_updated_before_filter: "12/10/2026",
+          display_server_time: false,
+        },
+      ],
+      [
+        "snapshot_as_of and display_server_time",
+        { query: ["a", "b", "c", "d", "e"], snapshot_as_of: "2026-11-01T00:00:00Z", display_server_time: true },
+        { query: ["a", "b", "c", "d", "e"], max_results: 10, max_tokens_per_page: 1024, snapshot_as_of: "2026-11-01T00:00:00Z", display_server_time: true },
+      ],
+    ])("should forward %s to the search API request body", async (_label, args, expected) => {
+      global.fetch = vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({ results: [], server_time: "0.090s" }),
+      } as Response);
+
+      const { client, server } = await connectInMemoryClient();
+      try {
+        const result: any = await client.callTool({ name: "perplexity_search", arguments: args });
+
+        expect(result.isError).toBeFalsy();
+        expect(result.content[0].text).toContain("Server time: 0.090s");
+        const upstreamBody = JSON.parse(
+          (global.fetch as ReturnType<typeof vi.fn>).mock.calls[0][1].body as string
+        );
+        expect(upstreamBody).toEqual(expected);
+      } finally {
+        await client.close();
+        await server.close();
+      }
+    });
+
+    it.each([
+      ["max_results above 50", { query: "test", max_results: 51 }, "Number must be less than or equal to 50"],
+      ["max_results below 1", { query: "test", max_results: 0 }, "Number must be greater than or equal to 1"],
+      ["a fractional max_results", { query: "test", max_results: 2.5 }, "Expected integer, received float"],
+      ["max_tokens_per_page above 1000000", { query: "test", max_tokens_per_page: 1_000_001 }, "Number must be less than or equal to 1000000"],
+      ["max_tokens_per_page below 1", { query: "test", max_tokens_per_page: 0 }, "Number must be greater than or equal to 1"],
+      ["a fractional max_tokens_per_page", { query: "test", max_tokens_per_page: 64.5 }, "Expected integer, received float"],
+      ["an empty query array", { query: [] }, "Array must contain at least 1 element(s)"],
+      ["more than 5 queries", { query: ["a", "b", "c", "d", "e", "f"] }, "Array must contain at most 5 element(s)"],
+      ["more than 20 languages", { query: "test", search_language_filter: Array(21).fill("en") }, "Array must contain at most 20 element(s)"],
+      ["a language code that is not 2 letters", { query: "test", search_language_filter: ["eng"] }, "String must contain exactly 2 character(s)"],
+      ["an unknown search_type", { query: "test", search_type: "images" }, "Invalid enum value"],
+    ])("should reject %s without calling the search API", async (_label, args, message) => {
+      global.fetch = vi.fn();
+
+      const { client, server } = await connectInMemoryClient();
+      try {
+        const result: any = await client.callTool({ name: "perplexity_search", arguments: args });
+
+        expect(result.isError).toBe(true);
+        expect(result.content[0].text).toContain(message);
+        expect(global.fetch).not.toHaveBeenCalled();
+      } finally {
+        await client.close();
+        await server.close();
+      }
+    });
+
+    it("should forward markdown, highlights subqueries, and the Context API maximums", async () => {
+      global.fetch = vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({
+          request_id: "req_transport",
+          results: [{ url: "https://example.com", status: { type: "ok", status_code: 200 } }],
+        }),
+      } as Response);
+
+      const { client, server } = await connectInMemoryClient();
+      try {
+        const args = {
+          urls: ["https://example.com"],
+          formats: ["markdown", "highlights"],
+          markdown: { inline_links: true },
+          highlights: { query: "pricing", max_tokens_per_url: 32768, subqueries: ["a", "b", "c", "d"] },
+          timeout_ms: 120000,
+        };
+        const result: any = await client.callTool({ name: "perplexity_context", arguments: args });
+
+        expect(result.isError).toBeFalsy();
+        const [, init] = (global.fetch as ReturnType<typeof vi.fn>).mock.calls[0];
+        expect(JSON.parse(init.body as string)).toEqual(args);
+      } finally {
+        await client.close();
+        await server.close();
+      }
+    });
+
+    it.each([
+      ["timeout_ms above 120000", { urls: ["https://example.com"], timeout_ms: 120001 }, "Number must be less than or equal to 120000"],
+      ["highlights.max_tokens_per_url above 32768", { urls: ["https://example.com"], highlights: { query: "q", max_tokens_per_url: 32769 } }, "Number must be less than or equal to 32768"],
+      ["more than 4 highlights.subqueries", { urls: ["https://example.com"], highlights: { query: "q", subqueries: ["a", "b", "c", "d", "e"] } }, "Array must contain at most 4 element(s)"],
+      ["a markdown field the Context API does not have", { urls: ["https://example.com"], markdown: { foo: true } }, "Unrecognized key(s) in object: 'foo'"],
+    ])("should reject %s without calling the Context API", async (_label, args, message) => {
+      global.fetch = vi.fn();
+
+      const { client, server } = await connectInMemoryClient();
+      try {
+        const result: any = await client.callTool({ name: "perplexity_context", arguments: args });
+
+        expect(result.isError).toBe(true);
+        expect(result.content[0].text).toContain(message);
+        expect(global.fetch).not.toHaveBeenCalled();
+      } finally {
+        await client.close();
+        await server.close();
+      }
+    });
+
     it("should emit progress notifications when the client requests progress", async () => {
       const events = [
         { type: "response.created", response: { id: "resp_progress" } },
