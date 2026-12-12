@@ -549,6 +549,16 @@ describe("Perplexity MCP Server", () => {
       expect(result).toContain("[2] https://example.com/real");
     });
 
+    it("should accept output items whose content is a string", async () => {
+      global.fetch = vi.fn().mockResolvedValue(
+        sseResponse([completedEvent("Answer", [{ type: "program_output", content: "stdout text" }])])
+      );
+
+      const result = await performAgentResponse(TEST_MESSAGES, "xhigh");
+
+      expect(result).toBe("Answer");
+    });
+
     it("should wrap schema errors from a malformed completed response", async () => {
       global.fetch = vi.fn().mockResolvedValue(
         sseResponse([

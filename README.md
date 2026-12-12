@@ -182,6 +182,10 @@ The legacy `search_context_size` argument is still accepted, but is translated l
 
 This compatibility policy is not an exact equivalent of Sonar's named sizes; the [Agent API migration guide](https://docs.perplexity.ai/docs/agent-api/migrate-from-sonar/how-to) has no named-size equivalent. Each explicit budget overrides its corresponding legacy default.
 
+`perplexity_research` accepts `search_recency_filter`, `search_domain_filter`, `max_tokens`, and `max_tokens_per_page`, with the same limits. It does not accept the legacy `search_context_size`.
+
+`perplexity_ask`, `perplexity_reason`, and `perplexity_research` accept an optional `effort`: `fast`, `low`, `medium`, `high`, `xhigh`, or `ultra`. Each tool defaults to its own effort level, so a call without `effort` does not change. `xhigh` and `ultra` can run code and take many minutes.
+
 > [!NOTE]
 > Presets are managed configurations (model, search setup, step budget) that Perplexity keeps tuned over time; see the [presets guide](https://docs.perplexity.ai/docs/agent-api/presets). Earlier versions of this server called the legacy `sonar-pro`, `sonar-reasoning-pro`, and `sonar-deep-research` models and accepted `strip_thinking` / `reasoning_effort` parameters. Those parameters are no longer part of the tool schemas and are ignored if sent; the Agent API produces no `<think>` tags.
 
