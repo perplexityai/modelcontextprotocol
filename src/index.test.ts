@@ -806,6 +806,52 @@ describe("Perplexity MCP Server", () => {
     });
   });
 
+  describe("timeout while reading a JSON response body", () => {
+    // Headers arrive at once, then the body never finishes: the body read must
+    // still be bounded by PERPLEXITY_TIMEOUT_MS (and torn down by an abort).
+    function stalledBodyFetch() {
+      return vi.fn().mockImplementation((_url, options) => {
+        const signal = options?.signal as AbortSignal | undefined;
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode('{"results": ['));
+            signal?.addEventListener("abort", () => {
+              controller.error(new DOMException("The operation was aborted.", "AbortError"));
+            });
+          },
+        });
+        return Promise.resolve(new Response(stream, { status: 200 }));
+      });
+    }
+
+    it("should time out perplexity_search when the body stalls", async () => {
+      process.env.PERPLEXITY_TIMEOUT_MS = "100";
+      global.fetch = stalledBodyFetch();
+
+      await expect(performSearch("stalled body")).rejects.toThrow("Request timeout");
+    });
+
+    it("should time out perplexity_context when the body stalls", async () => {
+      process.env.PERPLEXITY_TIMEOUT_MS = "100";
+      global.fetch = stalledBodyFetch();
+
+      await expect(performContext({ urls: ["https://example.com"] })).rejects.toThrow(
+        "Request timeout"
+      );
+    });
+
+    it("should stop reading a stalled context body when the caller aborts", async () => {
+      process.env.PERPLEXITY_TIMEOUT_MS = "60000";
+      global.fetch = stalledBodyFetch();
+      const abortController = new AbortController();
+      setTimeout(() => abortController.abort(), 20);
+
+      await expect(
+        performContext({ urls: ["https://example.com"] }, undefined, undefined, abortController.signal)
+      ).rejects.toThrow(/abort/i);
+    });
+  });
+
   describe("performContext", () => {
     const okResponse = {
       request_id: "req_test",
