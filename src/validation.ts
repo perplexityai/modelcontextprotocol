@@ -44,6 +44,7 @@ export const AgentResponseSchema = z
     model: z.string().nullish(),
     output: z.array(AgentOutputItemSchema),
     usage: z.unknown().optional(),
+    incomplete_details: z.object({ reason: z.string().nullish() }).passthrough().nullish(),
     error: z
       .object({ message: z.string().nullish(), type: z.string().nullish() })
       .passthrough()
