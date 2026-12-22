@@ -569,9 +569,6 @@ export function formatContextResults(data: ContextResponse): string {
         formatted += `     ${id}: ${answer.type} ${answer.noul}\n`;
       }
     }
-    if (result.criteria_error) {
-      formatted += `   Criteria error: ${result.criteria_error}\n`;
-    }
     if (result.highlights != null) {
       formatted += `   Highlights:\n${result.highlights}\n`;
     }
@@ -612,9 +609,8 @@ export async function performContext(
   apiKey?: ApiKeyProvider,
   signal?: AbortSignal,
 ): Promise<string> {
-  // The request is the Context API body as given: no local defaults, so a
-  // parameter that is not set gets the API default. The signal is passed
-  // because one call can run for the full timeout_ms plus criteria scoring.
+  // Let the API apply its defaults. timeout_ms covers the whole request,
+  // including highlights and criteria scoring.
   const response = await makeApiRequest("v1/context", { ...request }, serviceOrigin, signal, apiKey);
 
   let data: ContextResponse;
@@ -981,7 +977,7 @@ export function createPerplexityServer(serviceOrigin?: string, serverOptions?: P
     snapshot_as_of: z.string().optional()
       .describe("Return each page as stored at or before this RFC 3339 time with a time zone (e.g., '2026-11-01T00:00:00Z'). Must not be in the future or more than 365 days ago. Never fetches live. Cannot be combined with max_age_seconds, cache_only, or if_modified_since."),
     timeout_ms: z.number().int().min(1000).max(120000).optional()
-      .describe("Time budget in milliseconds for fetching the pages (1000-120000). A URL that does not finish in time returns status crawl_timeout."),
+      .describe("Time budget for the whole request, including highlights and criteria (1,000 to 120,000 ms, default: 120,000). Highlights, criteria or snapshot_as_of may require a higher minimum. A budget below the minimum returns HTTP 400. A page that times out during fetching returns status crawl_timeout."),
     // Zod drops a record key named __proto__, so the question would not reach
     // the API. Reject it instead of sending a different request.
     criteria: z.record(z.string().refine((id) => id !== "__proto__", "'__proto__' cannot be used as a question ID in this tool"), z.object({
