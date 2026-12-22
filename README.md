@@ -162,15 +162,15 @@ Direct web search using the Perplexity Search API. Returns ranked search results
 Fetch web pages by URL using the Perplexity [Context API](https://docs.perplexity.ai/docs/context/quickstart). Returns the content of each page as Markdown by default, and can also return HTML, links, the passages most relevant to a query (`highlights`), and yes or no scores for your questions (`criteria`). Every result with status `ok` or `not_modified` includes page metadata. The tool input is the request body of [`POST /v1/context`](https://docs.perplexity.ai/api-reference/context-post), with the same parameter names: `urls`, `formats`, `highlights`, `if_modified_since`, `max_age_seconds`, `cache_only`, `snapshot_as_of`, `timeout_ms`, and `criteria`. The server sends the parameters as given and rejects a parameter that the API does not have.
 
 ### **perplexity_ask**
-General-purpose conversational AI with real-time web search, backed by the Agent API `fast` preset. Great for quick questions and everyday searches.
+General-purpose conversational AI with real-time web search, backed by the Agent API `fast` effort level. Great for quick questions and everyday searches.
 
 ### **perplexity_research**
-Deep, comprehensive research backed by the Agent API `high` preset. Ideal for thorough analysis and detailed reports. Runs can take minutes; the server streams the run and reports progress to clients that request it.
+Deep, comprehensive research backed by the Agent API `high` effort level. Ideal for thorough analysis and detailed reports. Runs can take minutes; the server streams the run and reports progress to clients that request it.
 
 ### **perplexity_reason**
-Advanced reasoning and problem-solving backed by the Agent API `medium` preset. Perfect for complex analytical tasks.
+Advanced reasoning and problem-solving backed by the Agent API `medium` effort level. Perfect for complex analytical tasks.
 
-`perplexity_ask` and `perplexity_reason` accept optional positive-integer `max_tokens` (total search context, up to 120,000) and `max_tokens_per_page` (context per result page, up to 20,000). These Agent API budgets control retrieved search content, not generated answer length. When omitted, the preset's search configuration remains in effect.
+`perplexity_ask` and `perplexity_reason` accept optional positive-integer `max_tokens` (total search context, up to 120,000) and `max_tokens_per_page` (context per result page, up to 20,000). These Agent API budgets control retrieved search content, not generated answer length. When omitted, the effort level's search configuration remains in effect.
 
 The legacy `search_context_size` argument is still accepted, but is translated locally into explicit budgets rather than sent to the Agent API:
 
@@ -183,7 +183,7 @@ The legacy `search_context_size` argument is still accepted, but is translated l
 This compatibility policy is not an exact equivalent of Sonar's named sizes; the [Agent API migration guide](https://docs.perplexity.ai/docs/agent-api/migrate-from-sonar/how-to) has no named-size equivalent. Each explicit budget overrides its corresponding legacy default.
 
 > [!NOTE]
-> Presets are managed configurations (model, search setup, step budget) that Perplexity keeps tuned over time; see the [presets guide](https://docs.perplexity.ai/docs/agent-api/presets). Earlier versions of this server called the legacy `sonar-pro`, `sonar-reasoning-pro`, and `sonar-deep-research` models and accepted `strip_thinking` / `reasoning_effort` parameters. Those parameters are no longer part of the tool schemas and are ignored if sent; the Agent API produces no `<think>` tags.
+> Effort levels are managed configurations (model, search setup, step budget) that Perplexity keeps tuned over time; see the [effort guide](https://docs.perplexity.ai/docs/agent-api/effort). The server sends the `effort` parameter. Earlier versions of this server called the legacy `sonar-pro`, `sonar-reasoning-pro`, and `sonar-deep-research` models and accepted `strip_thinking` / `reasoning_effort` parameters. Those parameters are no longer part of the tool schemas and are ignored if sent; the Agent API produces no `<think>` tags.
 
 ## Use as a Library
 

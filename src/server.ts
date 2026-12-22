@@ -24,7 +24,8 @@ const PERPLEXITY_API_KEY = process.env.PERPLEXITY_API_KEY;
 const PERPLEXITY_BASE_URL = process.env.PERPLEXITY_BASE_URL || "https://api.perplexity.ai";
 const VERSION = "1.5.0";
 
-// Agent API presets backing each tool: https://docs.perplexity.ai/docs/agent-api/presets
+// Agent API effort levels backing each tool: https://docs.perplexity.ai/docs/agent-api/effort
+// The *_PRESET names are kept because the package exports them.
 export const ASK_PRESET = "fast";
 export const REASON_PRESET = "medium";
 export const RESEARCH_PRESET = "high";
@@ -410,13 +411,13 @@ function buildWebSearchTool(options?: AgentToolOptions): Record<string, unknown>
     ...(maxTokens !== undefined && { max_tokens: maxTokens }),
     ...(maxTokensPerPage !== undefined && { max_tokens_per_page: maxTokensPerPage }),
   };
-  // No override means the preset's own web_search config stays in effect.
+  // No override means the effort level's own web_search config stays in effect.
   return Object.keys(tool).length > 1 ? tool : undefined;
 }
 
 export async function performAgentResponse(
   messages: Message[],
-  preset: string,
+  effort: string,
   serviceOrigin?: string,
   options?: AgentToolOptions,
   hooks?: AgentCallHooks,
@@ -424,10 +425,10 @@ export async function performAgentResponse(
 ): Promise<string> {
   // Listing web_search makes it directly callable, so research keeps citations and search progress.
   const webSearchTool = buildWebSearchTool(options) ??
-    (preset === RESEARCH_PRESET ? { type: "web_search" } : undefined);
+    (effort === RESEARCH_PRESET ? { type: "web_search" } : undefined);
 
   const body: Record<string, unknown> = {
-    preset,
+    effort,
     input: messages.map((message) => ({
       type: "message",
       role: message.role,
@@ -706,7 +707,7 @@ export function createPerplexityServer(serviceOrigin?: string, serverOptions?: P
     "perplexity_ask",
     {
       title: "Ask Perplexity",
-      description: "Answer a question using web-grounded AI (Perplexity Agent API, " + ASK_PRESET + " preset). " +
+      description: "Answer a question using web-grounded AI (Perplexity Agent API, " + ASK_PRESET + " effort level). " +
         "Best for: quick factual questions, summaries, explanations, and general Q&A. " +
         "Returns a text response with numbered citations. Fastest and cheapest option. " +
         "Supports filtering by recency (hour/day/week/month/year), domain restrictions, and search token budgets. " +
@@ -757,7 +758,7 @@ export function createPerplexityServer(serviceOrigin?: string, serverOptions?: P
     "perplexity_research",
     {
       title: "Deep Research",
-      description: "Conduct deep, multi-source research on a topic (Perplexity Agent API, " + RESEARCH_PRESET + " preset). " +
+      description: "Conduct deep, multi-source research on a topic (Perplexity Agent API, " + RESEARCH_PRESET + " effort level). " +
         "Best for: literature reviews, comprehensive overviews, investigative queries needing " +
         "many sources. Returns a detailed response with numbered citations. " +
         "Significantly slower than other tools (can take minutes). " +
@@ -794,7 +795,7 @@ export function createPerplexityServer(serviceOrigin?: string, serverOptions?: P
     "perplexity_reason",
     {
       title: "Advanced Reasoning",
-      description: "Analyze a question using step-by-step reasoning with web grounding (Perplexity Agent API, " + REASON_PRESET + " preset). " +
+      description: "Analyze a question using step-by-step reasoning with web grounding (Perplexity Agent API, " + REASON_PRESET + " effort level). " +
         "Best for: math, logic, comparisons, complex arguments, and tasks requiring chain-of-thought. " +
         "Returns a reasoned response with numbered citations. " +
         "Supports filtering by recency (hour/day/week/month/year), domain restrictions, and search token budgets. " +
