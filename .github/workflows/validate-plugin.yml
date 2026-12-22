@@ -15,6 +15,9 @@ on:
       - 'plugin.json'
       - 'mcp.json'
 
+permissions:
+  contents: read
+
 jobs:
   validate:
     runs-on: ubuntu-latest
@@ -52,8 +55,8 @@ jobs:
         run: |
           curl -fsSL --retry 3 -o /tmp/plugin.schema.json https://agent-plugins.org/schemas/1.0.0/plugin.schema.json
           curl -fsSL --retry 3 -o /tmp/mcp.schema.json https://agent-plugins.org/schemas/1.0.0/mcp.schema.json
-          npx --yes ajv-cli@5 validate --spec=draft2020 -s /tmp/plugin.schema.json -d plugin.json
-          npx --yes ajv-cli@5 validate --spec=draft2020 -s /tmp/mcp.schema.json -d mcp.json
+          npx --yes ajv-cli@5.0.0 validate --spec=draft2020 -s /tmp/plugin.schema.json -d plugin.json
+          npx --yes ajv-cli@5.0.0 validate --spec=draft2020 -s /tmp/mcp.schema.json -d mcp.json
           echo "✓ plugin.json and mcp.json conform to Agent Plugins 1.0.0 schemas"
 
       - name: Check Version Sync
