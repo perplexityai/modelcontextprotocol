@@ -86,6 +86,8 @@ export interface SearchRequestBody {
   max_results: number;
   max_tokens_per_page: number;
   country?: string;
+  latitude?: number;
+  longitude?: number;
 }
 
 export type ContextFormat = "markdown" | "html" | "links" | "highlights";
@@ -137,6 +139,8 @@ export interface ContextResponse {
 export type SearchType = "web" | "fast" | "people";
 
 export interface SearchOptions extends Pick<AgentToolOptions, "search_recency_filter" | "search_domain_filter"> {
+  latitude?: number;
+  longitude?: number;
   search_type?: SearchType;
   search_language_filter?: string[];
   search_after_date_filter?: string;

@@ -480,7 +480,7 @@ export function formatSearchResults(data: SearchResponse): string {
   let formattedResults = `Found ${data.results.length} search results:\n\n`;
 
   data.results.forEach((result, index) => {
-    formattedResults += `${index + 1}. **${result.title}**\n`;
+    formattedResults += `${index + 1}. **${result.title?.trim() ? result.title : result.url}**\n`;
     formattedResults += `   URL: ${result.url}\n`;
     if (result.snippet) {
       formattedResults += `   ${result.snippet}\n`;
@@ -515,15 +515,17 @@ export async function performSearch(
     max_results: maxResults,
     max_tokens_per_page: maxTokensPerPage,
     ...(country && { country }),
+    ...(filters?.latitude !== undefined && { latitude: filters.latitude }),
+    ...(filters?.longitude !== undefined && { longitude: filters.longitude }),
     ...(filters?.search_recency_filter && { search_recency_filter: filters.search_recency_filter }),
     ...(filters?.search_domain_filter && { search_domain_filter: filters.search_domain_filter }),
     ...(filters?.search_type && { search_type: filters.search_type }),
     ...(filters?.search_language_filter && { search_language_filter: filters.search_language_filter }),
-    ...(filters?.search_after_date_filter && { search_after_date_filter: filters.search_after_date_filter }),
-    ...(filters?.search_before_date_filter && { search_before_date_filter: filters.search_before_date_filter }),
-    ...(filters?.last_updated_after_filter && { last_updated_after_filter: filters.last_updated_after_filter }),
-    ...(filters?.last_updated_before_filter && { last_updated_before_filter: filters.last_updated_before_filter }),
-    ...(filters?.snapshot_as_of && { snapshot_as_of: filters.snapshot_as_of }),
+    ...(filters?.search_after_date_filter !== undefined && { search_after_date_filter: filters.search_after_date_filter }),
+    ...(filters?.search_before_date_filter !== undefined && { search_before_date_filter: filters.search_before_date_filter }),
+    ...(filters?.last_updated_after_filter !== undefined && { last_updated_after_filter: filters.last_updated_after_filter }),
+    ...(filters?.last_updated_before_filter !== undefined && { last_updated_before_filter: filters.last_updated_before_filter }),
+    ...(filters?.snapshot_as_of !== undefined && { snapshot_as_of: filters.snapshot_as_of }),
     ...(filters?.display_server_time !== undefined && { display_server_time: filters.display_server_time }),
   };
 
@@ -861,6 +863,10 @@ export function createPerplexityServer(serviceOrigin?: string, serverOptions?: P
       .describe("Maximum tokens to extract per webpage (1-1000000, default: 1024)"),
     country: z.string().optional()
       .describe("ISO 3166-1 alpha-2 country code for regional results (e.g., 'US', 'GB')"),
+    latitude: z.number().min(-90).max(90).optional()
+      .describe("Latitude in degrees (-90 to 90). Send latitude and longitude together."),
+    longitude: z.number().min(-180).max(180).optional()
+      .describe("Longitude in degrees (-180 to 180). Send latitude and longitude together."),
     search_recency_filter: searchRecencyFilterField,
     search_domain_filter: searchDomainFilterField,
     search_type: z.enum(["web", "fast", "people"]).optional()
@@ -876,7 +882,7 @@ export function createPerplexityServer(serviceOrigin?: string, serverOptions?: P
     last_updated_before_filter: z.string().optional()
       .describe("Return results updated before this date (MM/DD/YYYY)"),
     snapshot_as_of: z.string().optional()
-      .describe("Search the web as of this RFC 3339 time with a time zone (e.g., '2026-11-01T00:00:00Z'). Must not be in the future or more than 365 days ago. Cannot be combined with search_recency_filter, the date filters, or search_type 'people'."),
+      .describe("Search the web as of this RFC 3339 time with a time zone (e.g., '2026-11-01T00:00:00Z'). Use a time in the past 365 days. Cannot be combined with search_recency_filter, the date filters, or search_type 'people'."),
     display_server_time: z.boolean().optional()
       .describe("When true, the results end with the server processing time"),
   };
@@ -905,7 +911,7 @@ export function createPerplexityServer(serviceOrigin?: string, serverOptions?: P
     },
     async (args: any) => {
       const {
-        query, max_results, max_tokens_per_page, country, search_recency_filter, search_domain_filter, search_type,
+        query, max_results, max_tokens_per_page, country, latitude, longitude, search_recency_filter, search_domain_filter, search_type,
         search_language_filter, search_after_date_filter, search_before_date_filter,
         last_updated_after_filter, last_updated_before_filter, snapshot_as_of, display_server_time,
       } = args as {
@@ -921,15 +927,17 @@ export function createPerplexityServer(serviceOrigin?: string, serverOptions?: P
       const maxTokensPerPage = typeof max_tokens_per_page === "number" ? max_tokens_per_page : 1024;
       const countryCode = typeof country === "string" ? country : undefined;
       const filters: SearchOptions = {
+        ...(latitude !== undefined && { latitude }),
+        ...(longitude !== undefined && { longitude }),
         ...(search_recency_filter && { search_recency_filter }),
         ...(search_domain_filter && { search_domain_filter }),
         ...(search_type && { search_type }),
         ...(search_language_filter && { search_language_filter }),
-        ...(search_after_date_filter && { search_after_date_filter }),
-        ...(search_before_date_filter && { search_before_date_filter }),
-        ...(last_updated_after_filter && { last_updated_after_filter }),
-        ...(last_updated_before_filter && { last_updated_before_filter }),
-        ...(snapshot_as_of && { snapshot_as_of }),
+        ...(search_after_date_filter !== undefined && { search_after_date_filter }),
+        ...(search_before_date_filter !== undefined && { search_before_date_filter }),
+        ...(last_updated_after_filter !== undefined && { last_updated_after_filter }),
+        ...(last_updated_before_filter !== undefined && { last_updated_before_filter }),
+        ...(snapshot_as_of !== undefined && { snapshot_as_of }),
         ...(display_server_time !== undefined && { display_server_time }),
       };
 

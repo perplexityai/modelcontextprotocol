@@ -101,6 +101,12 @@ describe("Perplexity MCP Server", () => {
       expect(formatted).toContain("Test Result 2");
     });
 
+    it.each(["", "   "])("should use the URL as the heading for a blank title %j", (title) => {
+      const url = "https://example.com/page";
+      const formatted = formatSearchResults({ results: [{ title, url }] });
+      expect(formatted).toContain(`1. **${url}**`);
+    });
+
     it("should handle empty results", () => {
       const mockData = { results: [] };
       const formatted = formatSearchResults(mockData);

@@ -662,6 +662,34 @@ describe("Transport Integration Tests", () => {
         },
       ],
       [
+        "an empty snapshot_as_of",
+        { query: "test", snapshot_as_of: "" },
+        { query: "test", max_results: 10, max_tokens_per_page: 1024, snapshot_as_of: "" },
+      ],
+      [
+        "empty date filters",
+        { query: "test", search_after_date_filter: "", search_before_date_filter: "", last_updated_after_filter: "", last_updated_before_filter: "" },
+        {
+          query: "test",
+          max_results: 10,
+          max_tokens_per_page: 1024,
+          search_after_date_filter: "",
+          search_before_date_filter: "",
+          last_updated_after_filter: "",
+          last_updated_before_filter: "",
+        },
+      ],
+      [
+        "latitude and longitude",
+        { query: "test", latitude: 37.7749, longitude: -122.4194 },
+        { query: "test", max_results: 10, max_tokens_per_page: 1024, latitude: 37.7749, longitude: -122.4194 },
+      ],
+      [
+        "zero coordinates",
+        { query: "test", latitude: 0, longitude: 0 },
+        { query: "test", max_results: 10, max_tokens_per_page: 1024, latitude: 0, longitude: 0 },
+      ],
+      [
         "snapshot_as_of and display_server_time",
         { query: ["a", "b", "c", "d", "e"], snapshot_as_of: "2026-11-01T00:00:00Z", display_server_time: true },
         { query: ["a", "b", "c", "d", "e"], max_results: 10, max_tokens_per_page: 1024, snapshot_as_of: "2026-11-01T00:00:00Z", display_server_time: true },
@@ -695,6 +723,7 @@ describe("Transport Integration Tests", () => {
       ["max_tokens_per_page above 1000000", { query: "test", max_tokens_per_page: 1_000_001 }, "Number must be less than or equal to 1000000"],
       ["max_tokens_per_page below 1", { query: "test", max_tokens_per_page: 0 }, "Number must be greater than or equal to 1"],
       ["a fractional max_tokens_per_page", { query: "test", max_tokens_per_page: 64.5 }, "Expected integer, received float"],
+      ["latitude above 90", { query: "test", latitude: 91, longitude: 0 }, "Number must be less than or equal to 90"],
       ["an empty query array", { query: [] }, "Array must contain at least 1 element(s)"],
       ["more than 5 queries", { query: ["a", "b", "c", "d", "e", "f"] }, "Array must contain at most 5 element(s)"],
       ["more than 20 languages", { query: "test", search_language_filter: Array(21).fill("en") }, "Array must contain at most 20 element(s)"],
