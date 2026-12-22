@@ -59,6 +59,7 @@ export interface AgentResponse {
   output: AgentOutputItem[];
   usage?: AgentUsage;
   error?: { message?: string | null; type?: string | null } | null;
+  incomplete_details?: { reason?: string | null } | null;
 }
 
 export interface SearchResult {

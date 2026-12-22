@@ -342,6 +342,23 @@ describe("Perplexity MCP Server", () => {
       );
     });
 
+    it("should return the partial answer of an incomplete response", async () => {
+      const event = completedEvent("Partial answer");
+      const response = event.response as Record<string, unknown>;
+      global.fetch = vi.fn().mockResolvedValue(
+        sseResponse([
+          {
+            type: "response.incomplete",
+            response: { ...response, status: "incomplete", incomplete_details: { reason: "max_output_tokens" } },
+          },
+        ])
+      );
+
+      await expect(performAgentResponse(TEST_MESSAGES, "fast")).resolves.toBe(
+        "Partial answer\n\n[The answer is incomplete. Reason: max_output_tokens]"
+      );
+    });
+
     it("should error when the stream ends without a completed response", async () => {
       global.fetch = vi.fn().mockResolvedValue(
         sseResponse([{ type: "response.created", response: { id: "resp_test" } }])

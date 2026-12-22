@@ -198,6 +198,9 @@ export async function consumeAgentStream(
     }
     switch (type) {
       case "response.completed":
+      // A response that stops early (for example at max_output_tokens) ends
+      // with response.incomplete instead; keep its partial answer.
+      case "response.incomplete":
         finalResponse = parsed.response;
         break;
       case "response.failed": {
@@ -458,7 +461,12 @@ export async function performAgentResponse(
   try {
     const response = await makeApiRequest("v1/agent", body, serviceOrigin, deadline.signal, apiKey);
     const agentResponse = await consumeAgentStream(response, hooks, serviceOrigin, deadline.signal, apiKey);
-    return formatAgentResponseText(agentResponse);
+    const text = formatAgentResponseText(agentResponse);
+    if (agentResponse.status !== "incomplete") {
+      return text;
+    }
+    const reason = agentResponse.incomplete_details?.reason || "unknown";
+    return `${text}\n\n[The answer is incomplete. Reason: ${reason}]`;
   } catch (error) {
     if (hooks?.signal?.aborted) {
       throw new Error("Request cancelled");
