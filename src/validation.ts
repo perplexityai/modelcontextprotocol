@@ -73,8 +73,8 @@ export const SearchResponseSchema = z.object({
 });
 
 // Context API response schemas. Lenient like the Agent schemas: metadata has
-// open keys (page meta tags), and status.type, metadata.origin, and
-// criteria_error stay plain strings so a new upstream value never fails parsing.
+// open keys (page meta tags), and status.type and metadata.origin stay plain
+// strings so a new upstream value never fails parsing.
 export const ContextResultSchema = z
   .object({
     url: z.string(),
@@ -91,7 +91,6 @@ export const ContextResultSchema = z
     links: z.array(z.string()).nullish(),
     highlights: z.string().nullish(),
     criteria: z.record(z.object({ type: z.string(), noul: z.number() }).passthrough()).nullish(),
-    criteria_error: z.string().nullish(),
   })
   .passthrough();
 

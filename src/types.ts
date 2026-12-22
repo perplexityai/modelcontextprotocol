@@ -122,7 +122,6 @@ export interface ContextResult {
   links?: string[] | null;
   highlights?: string | null;
   criteria?: Record<string, { type: string; noul: number }> | null;
-  criteria_error?: string | null;
 }
 
 export interface ContextUsage {

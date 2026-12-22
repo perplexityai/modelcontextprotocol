@@ -1039,6 +1039,25 @@ describe("Perplexity MCP Server", () => {
       );
     });
 
+    it("should show a scoring failure next to a scored page", () => {
+      const formatted = formatContextResults({
+        results: [
+          {
+            url: "https://example.com/scored",
+            status: { type: "ok" },
+            criteria: { is_docs: { type: "noul", noul: 0.95 } },
+          },
+          {
+            url: "https://example.com/unscored",
+            status: { type: "transient_error", message: "Scoring failed." },
+          },
+        ],
+      });
+
+      expect(formatted).toContain("1. URL: https://example.com/scored\n   Status: ok\n   Criteria:\n     is_docs: noul 0.95\n");
+      expect(formatted).toContain("2. URL: https://example.com/unscored\n   Status: transient_error\n   Message: Scoring failed.\n");
+    });
+
     it("should render failed and partial results without leaking 'undefined' or 'null'", () => {
       const formatted = formatContextResults({
         results: [
@@ -1054,7 +1073,6 @@ describe("Perplexity MCP Server", () => {
             markdown: null,
             links: [],
             criteria: null,
-            criteria_error: "timeout",
           },
         ],
         usage: { fetched_urls: 1, cost: null, criteria: { input_tokens: 0 } },
@@ -1062,7 +1080,6 @@ describe("Perplexity MCP Server", () => {
 
       expect(formatted).toContain("Status: crawl_failed\n   Status code: 404\n   Message: The page could not be fetched.\n");
       expect(formatted).toContain("2. URL: not a url\n   Status: invalid_url\n\n");
-      expect(formatted).toContain("Criteria error: timeout");
       expect(formatted).toContain("Links (0):");
       expect(formatted).toContain("Criteria input tokens: 0");
       expect(formatted).not.toContain("undefined");
