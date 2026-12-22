@@ -11,7 +11,16 @@
       "version": "1.5.1",
       "transport": {
         "type": "stdio"
-      }
+      },
+      "environmentVariables": [
+        {
+          "name": "PERPLEXITY_API_KEY",
+          "description": "Your Perplexity API key from the API Portal at https://console.perplexity.ai",
+          "isRequired": true,
+          "isSecret": true,
+          "format": "string"
+        }
+      ]
     }
   ]
 }
