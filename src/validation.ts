@@ -32,7 +32,8 @@ export const AgentOutputItemSchema = z
   .object({
     type: z.string(),
     role: z.string().nullish(),
-    content: z.array(AgentContentPartSchema).nullish(),
+    // Some non-message items (for example sandbox output) carry a string.
+    content: z.union([z.array(AgentContentPartSchema), z.string()]).nullish(),
     results: z.array(AgentSearchResultSchema).nullish(),
   })
   .passthrough();

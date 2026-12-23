@@ -10,6 +10,7 @@ import type {
   ApiKeyProvider,
   ContextRequestBody,
   ContextResponse,
+  EffortLevel,
   PerplexityServerOptions,
   SearchOptions,
   SearchResponse,
@@ -328,7 +329,7 @@ export async function consumeAgentStream(
 export function extractAgentText(response: AgentResponse): string {
   return response.output
     .filter((item) => item.type === "message")
-    .flatMap((item) => item.content ?? [])
+    .flatMap((item) => (Array.isArray(item.content) ? item.content : []))
     .filter((part) => part.type === "output_text" && typeof part.text === "string")
     .map((part) => part.text as string)
     .join("");
@@ -675,8 +676,9 @@ export function createPerplexityServer(serviceOrigin?: string, serverOptions?: P
         "Use perplexity_search for finding URLs, facts, recent news, and people. Supports recency, date, and language filters, domain restrictions, and fast search. " +
         "Use perplexity_context to read the content of pages when you have the URLs. " +
         "Use perplexity_ask for quick AI-answered questions with citations. Supports recency filters, domain restrictions, and search token budgets. " +
-        "Use perplexity_research for in-depth multi-source investigation (slow, can take minutes). " +
+        "Use perplexity_research for in-depth multi-source investigation (slow, can take minutes). Supports recency filters, domain restrictions, and search token budgets. " +
         "Use perplexity_reason for complex analysis requiring step-by-step logic. Supports recency filters, domain restrictions, and search token budgets. " +
+        "perplexity_ask, perplexity_reason, and perplexity_research accept an optional effort level (fast, low, medium, high, xhigh, ultra). " +
         "All tools are read-only. perplexity_context can return a stored copy of a page.",
     }
   );
@@ -703,6 +705,10 @@ export function createPerplexityServer(serviceOrigin?: string, serverOptions?: P
   const maxTokensPerPageField = z.number().int().positive().max(MAX_SEARCH_TOKENS_PER_PAGE).optional()
     .describe("Maximum search-context tokens extracted per result page. Overrides the legacy search_context_size per-page budget.");
 
+  const EFFORT_LEVELS = ["fast", "low", "medium", "high", "xhigh", "ultra"] as const;
+  const effortField = (defaultLevel: string) => z.enum(EFFORT_LEVELS).optional()
+    .describe(`Agent API effort level, from lowest to highest: fast, low, medium, high, xhigh, ultra (default: ${defaultLevel}). Higher levels search more and take longer. xhigh and ultra can run code and take many minutes.`);
+
   const responseOutputSchema = {
     response: z.string().describe("AI-generated text response with numbered citation references"),
   };
@@ -716,8 +722,29 @@ export function createPerplexityServer(serviceOrigin?: string, serverOptions?: P
     max_tokens: maxTokensField,
     max_tokens_per_page: maxTokensPerPageField,
   };
+  const askInputSchema = { ...askAndReasonInputSchema, effort: effortField(ASK_PRESET) };
+  const reasonInputSchema = { ...askAndReasonInputSchema, effort: effortField(REASON_PRESET) };
+  // Research takes the same search options except the deprecated search_context_size.
   const researchInputSchema = {
     messages: messagesField,
+    search_recency_filter: searchRecencyFilterField,
+    search_domain_filter: searchDomainFilterField,
+    max_tokens: maxTokensField,
+    max_tokens_per_page: maxTokensPerPageField,
+    effort: effortField(RESEARCH_PRESET),
+  };
+
+  type AgentToolArgs = AgentToolOptions & { messages: Message[]; effort?: EffortLevel };
+  const agentOptionsFrom = (args: AgentToolArgs): AgentToolOptions | undefined => {
+    const { search_recency_filter, search_domain_filter, search_context_size, max_tokens, max_tokens_per_page } = args;
+    const options = {
+      ...(search_recency_filter && { search_recency_filter }),
+      ...(search_domain_filter && { search_domain_filter }),
+      ...(search_context_size && { search_context_size }),
+      ...(max_tokens !== undefined && { max_tokens }),
+      ...(max_tokens_per_page !== undefined && { max_tokens_per_page }),
+    };
+    return Object.keys(options).length > 0 ? options : undefined;
   };
 
   server.registerTool(
@@ -729,8 +756,9 @@ export function createPerplexityServer(serviceOrigin?: string, serverOptions?: P
         "Returns a text response with numbered citations. Fastest and cheapest option. " +
         "Supports filtering by recency (hour/day/week/month/year), domain restrictions, and search token budgets. " +
         "For in-depth multi-source research, use perplexity_research instead. " +
-        "For step-by-step reasoning and analysis, use perplexity_reason instead.",
-      inputSchema: askAndReasonInputSchema as any,
+        "For step-by-step reasoning and analysis, use perplexity_reason instead. " +
+        "Set effort to use a different effort level.",
+      inputSchema: askInputSchema as any,
       outputSchema: responseOutputSchema as any,
       annotations: {
         readOnlyHint: true,
@@ -740,27 +768,13 @@ export function createPerplexityServer(serviceOrigin?: string, serverOptions?: P
       },
     },
     async (args: any, extra: any) => {
-      const { messages, search_recency_filter, search_domain_filter, search_context_size, max_tokens, max_tokens_per_page } = args as {
-        messages: Message[];
-        search_recency_filter?: "hour" | "day" | "week" | "month" | "year";
-        search_domain_filter?: string[];
-        search_context_size?: "low" | "medium" | "high";
-        max_tokens?: number;
-        max_tokens_per_page?: number;
-      };
+      const { messages, effort } = args as AgentToolArgs;
       validateMessages(messages, "perplexity_ask");
-      const options = {
-        ...(search_recency_filter && { search_recency_filter }),
-        ...(search_domain_filter && { search_domain_filter }),
-        ...(search_context_size && { search_context_size }),
-        ...(max_tokens !== undefined && { max_tokens }),
-        ...(max_tokens_per_page !== undefined && { max_tokens_per_page }),
-      };
       const result = await performAgentResponse(
         messages,
-        ASK_PRESET,
+        effort ?? ASK_PRESET,
         serviceOrigin,
-        Object.keys(options).length > 0 ? options : undefined,
+        agentOptionsFrom(args),
         buildHooks(extra),
         serverOptions?.apiKey,
       );
@@ -780,7 +794,9 @@ export function createPerplexityServer(serviceOrigin?: string, serverOptions?: P
         "many sources. Returns a detailed response with numbered citations. " +
         "Significantly slower than other tools (can take minutes). " +
         "For quick factual questions, use perplexity_ask instead. " +
-        "For logical analysis and reasoning, use perplexity_reason instead.",
+        "For logical analysis and reasoning, use perplexity_reason instead. " +
+        "Supports recency filters, domain restrictions, and search token budgets. " +
+        "Set effort to xhigh or ultra for longer, more complete research.",
       inputSchema: researchInputSchema as any,
       outputSchema: responseOutputSchema as any,
       annotations: {
@@ -791,13 +807,13 @@ export function createPerplexityServer(serviceOrigin?: string, serverOptions?: P
       },
     },
     async (args: any, extra: any) => {
-      const { messages } = args as { messages: Message[] };
+      const { messages, effort } = args as AgentToolArgs;
       validateMessages(messages, "perplexity_research");
       const result = await performAgentResponse(
         messages,
-        RESEARCH_PRESET,
+        effort ?? RESEARCH_PRESET,
         serviceOrigin,
-        undefined,
+        agentOptionsFrom(args),
         buildHooks(extra),
         serverOptions?.apiKey,
       );
@@ -817,8 +833,9 @@ export function createPerplexityServer(serviceOrigin?: string, serverOptions?: P
         "Returns a reasoned response with numbered citations. " +
         "Supports filtering by recency (hour/day/week/month/year), domain restrictions, and search token budgets. " +
         "For quick factual questions, use perplexity_ask instead. " +
-        "For comprehensive multi-source research, use perplexity_research instead.",
-      inputSchema: askAndReasonInputSchema as any,
+        "For comprehensive multi-source research, use perplexity_research instead. " +
+        "Set effort to use a different effort level.",
+      inputSchema: reasonInputSchema as any,
       outputSchema: responseOutputSchema as any,
       annotations: {
         readOnlyHint: true,
@@ -828,27 +845,13 @@ export function createPerplexityServer(serviceOrigin?: string, serverOptions?: P
       },
     },
     async (args: any, extra: any) => {
-      const { messages, search_recency_filter, search_domain_filter, search_context_size, max_tokens, max_tokens_per_page } = args as {
-        messages: Message[];
-        search_recency_filter?: "hour" | "day" | "week" | "month" | "year";
-        search_domain_filter?: string[];
-        search_context_size?: "low" | "medium" | "high";
-        max_tokens?: number;
-        max_tokens_per_page?: number;
-      };
+      const { messages, effort } = args as AgentToolArgs;
       validateMessages(messages, "perplexity_reason");
-      const options = {
-        ...(search_recency_filter && { search_recency_filter }),
-        ...(search_domain_filter && { search_domain_filter }),
-        ...(search_context_size && { search_context_size }),
-        ...(max_tokens !== undefined && { max_tokens }),
-        ...(max_tokens_per_page !== undefined && { max_tokens_per_page }),
-      };
       const result = await performAgentResponse(
         messages,
-        REASON_PRESET,
+        effort ?? REASON_PRESET,
         serviceOrigin,
-        Object.keys(options).length > 0 ? options : undefined,
+        agentOptionsFrom(args),
         buildHooks(extra),
         serverOptions?.apiKey,
       );
