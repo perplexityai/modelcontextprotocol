@@ -22,9 +22,10 @@ export type { ApiKeyProvider, PerplexityServerOptions } from "./types.js";
 
 const PERPLEXITY_API_KEY = process.env.PERPLEXITY_API_KEY;
 const PERPLEXITY_BASE_URL = process.env.PERPLEXITY_BASE_URL || "https://api.perplexity.ai";
-const VERSION = "1.5.0";
+const VERSION = "1.5.1";
 
-// Agent API presets backing each tool: https://docs.perplexity.ai/docs/agent-api/presets
+// Agent API effort levels backing each tool: https://docs.perplexity.ai/docs/agent-api/effort
+// The *_PRESET names are kept because the package exports them.
 export const ASK_PRESET = "fast";
 export const REASON_PRESET = "medium";
 export const RESEARCH_PRESET = "high";
@@ -248,6 +249,9 @@ export async function consumeAgentStream(
     }
     switch (type) {
       case "response.completed":
+      // A response that stops early (for example at max_output_tokens) ends
+      // with response.incomplete instead; keep its partial answer.
+      case "response.incomplete":
         finalResponse = parsed.response;
         break;
       case "response.failed": {
@@ -461,13 +465,13 @@ function buildWebSearchTool(options?: AgentToolOptions): Record<string, unknown>
     ...(maxTokens !== undefined && { max_tokens: maxTokens }),
     ...(maxTokensPerPage !== undefined && { max_tokens_per_page: maxTokensPerPage }),
   };
-  // No override means the preset's own web_search config stays in effect.
+  // No override means the effort level's own web_search config stays in effect.
   return Object.keys(tool).length > 1 ? tool : undefined;
 }
 
 export async function performAgentResponse(
   messages: Message[],
-  preset: string,
+  effort: string,
   serviceOrigin?: string,
   options?: AgentToolOptions,
   hooks?: AgentCallHooks,
@@ -475,10 +479,10 @@ export async function performAgentResponse(
 ): Promise<string> {
   // Listing web_search makes it directly callable, so research keeps citations and search progress.
   const webSearchTool = buildWebSearchTool(options) ??
-    (preset === RESEARCH_PRESET ? { type: "web_search" } : undefined);
+    (effort === RESEARCH_PRESET ? { type: "web_search" } : undefined);
 
   const body: Record<string, unknown> = {
-    preset,
+    effort,
     input: messages.map((message) => ({
       type: "message",
       role: message.role,
@@ -508,7 +512,12 @@ export async function performAgentResponse(
   try {
     const response = await makeApiRequest("v1/agent", body, serviceOrigin, deadline.signal, apiKey);
     const agentResponse = await consumeAgentStream(response, hooks, serviceOrigin, deadline.signal, apiKey);
-    return formatAgentResponseText(agentResponse);
+    const text = formatAgentResponseText(agentResponse);
+    if (agentResponse.status !== "incomplete") {
+      return text;
+    }
+    const reason = agentResponse.incomplete_details?.reason || "unknown";
+    return `${text}\n\n[The answer is incomplete. Reason: ${reason}]`;
   } catch (error) {
     if (hooks?.signal?.aborted) {
       throw new Error("Request cancelled");
@@ -531,7 +540,7 @@ export function formatSearchResults(data: SearchResponse): string {
   let formattedResults = `Found ${data.results.length} search results:\n\n`;
 
   data.results.forEach((result, index) => {
-    formattedResults += `${index + 1}. **${result.title}**\n`;
+    formattedResults += `${index + 1}. **${result.title?.trim() ? result.title : result.url}**\n`;
     formattedResults += `   URL: ${result.url}\n`;
     if (result.snippet) {
       formattedResults += `   ${result.snippet}\n`;
@@ -545,11 +554,15 @@ export function formatSearchResults(data: SearchResponse): string {
     formattedResults += `\n`;
   });
 
+  if (data.server_time) {
+    formattedResults += `Server time: ${data.server_time}\n`;
+  }
+
   return formattedResults;
 }
 
 export async function performSearch(
-  query: string,
+  query: string | string[],
   maxResults: number = 10,
   maxTokensPerPage: number = 1024,
   country?: string,
@@ -562,9 +575,18 @@ export async function performSearch(
     max_results: maxResults,
     max_tokens_per_page: maxTokensPerPage,
     ...(country && { country }),
+    ...(filters?.latitude !== undefined && { latitude: filters.latitude }),
+    ...(filters?.longitude !== undefined && { longitude: filters.longitude }),
     ...(filters?.search_recency_filter && { search_recency_filter: filters.search_recency_filter }),
     ...(filters?.search_domain_filter && { search_domain_filter: filters.search_domain_filter }),
     ...(filters?.search_type && { search_type: filters.search_type }),
+    ...(filters?.search_language_filter && { search_language_filter: filters.search_language_filter }),
+    ...(filters?.search_after_date_filter !== undefined && { search_after_date_filter: filters.search_after_date_filter }),
+    ...(filters?.search_before_date_filter !== undefined && { search_before_date_filter: filters.search_before_date_filter }),
+    ...(filters?.last_updated_after_filter !== undefined && { last_updated_after_filter: filters.last_updated_after_filter }),
+    ...(filters?.last_updated_before_filter !== undefined && { last_updated_before_filter: filters.last_updated_before_filter }),
+    ...(filters?.snapshot_as_of !== undefined && { snapshot_as_of: filters.snapshot_as_of }),
+    ...(filters?.display_server_time !== undefined && { display_server_time: filters.display_server_time }),
   };
 
   const data: SearchResponse = await requestJson(
@@ -600,9 +622,6 @@ export function formatContextResults(data: ContextResponse): string {
       for (const [id, answer] of Object.entries(result.criteria)) {
         formatted += `     ${id}: ${answer.type} ${answer.noul}\n`;
       }
-    }
-    if (result.criteria_error) {
-      formatted += `   Criteria error: ${result.criteria_error}\n`;
     }
     if (result.highlights != null) {
       formatted += `   Highlights:\n${result.highlights}\n`;
@@ -644,9 +663,8 @@ export async function performContext(
   apiKey?: ApiKeyProvider,
   signal?: AbortSignal,
 ): Promise<string> {
-  // The request is the Context API body as given: no local defaults, so a
-  // parameter that is not set gets the API default. The signal is passed
-  // because one call can run for the full timeout_ms plus criteria scoring.
+  // Let the API apply its defaults. timeout_ms covers the whole request,
+  // including highlights and criteria scoring.
   const data: ContextResponse = await requestJson(
     "v1/context", { ...request }, serviceOrigin, signal, apiKey,
     (json) => ContextResponseSchema.parse(json), "Context",
@@ -695,7 +713,7 @@ export function createPerplexityServer(serviceOrigin?: string, serverOptions?: P
     {
       instructions:
         "Perplexity AI server for web-grounded search, research, and reasoning, backed by the Perplexity Agent API. " +
-        "Use perplexity_search for finding URLs, facts, and recent news. Supports recency filters, domain restrictions, and fast search. " +
+        "Use perplexity_search for finding URLs, facts, recent news, and people. Supports recency, date, and language filters, domain restrictions, and fast search. " +
         "Use perplexity_context to read the content of pages when you have the URLs. " +
         "Use perplexity_ask for quick AI-answered questions with citations. Supports recency filters, domain restrictions, and search token budgets. " +
         "Use perplexity_research for in-depth multi-source investigation (slow, can take minutes). " +
@@ -747,7 +765,7 @@ export function createPerplexityServer(serviceOrigin?: string, serverOptions?: P
     "perplexity_ask",
     {
       title: "Ask Perplexity",
-      description: "Answer a question using web-grounded AI (Perplexity Agent API, " + ASK_PRESET + " preset). " +
+      description: "Answer a question using web-grounded AI (Perplexity Agent API, " + ASK_PRESET + " effort level). " +
         "Best for: quick factual questions, summaries, explanations, and general Q&A. " +
         "Returns a text response with numbered citations. Fastest and cheapest option. " +
         "Supports filtering by recency (hour/day/week/month/year), domain restrictions, and search token budgets. " +
@@ -798,7 +816,7 @@ export function createPerplexityServer(serviceOrigin?: string, serverOptions?: P
     "perplexity_research",
     {
       title: "Deep Research",
-      description: "Conduct deep, multi-source research on a topic (Perplexity Agent API, " + RESEARCH_PRESET + " preset). " +
+      description: "Conduct deep, multi-source research on a topic (Perplexity Agent API, " + RESEARCH_PRESET + " effort level). " +
         "Best for: literature reviews, comprehensive overviews, investigative queries needing " +
         "many sources. Returns a detailed response with numbered citations. " +
         "Significantly slower than other tools (can take minutes). " +
@@ -835,7 +853,7 @@ export function createPerplexityServer(serviceOrigin?: string, serverOptions?: P
     "perplexity_reason",
     {
       title: "Advanced Reasoning",
-      description: "Analyze a question using step-by-step reasoning with web grounding (Perplexity Agent API, " + REASON_PRESET + " preset). " +
+      description: "Analyze a question using step-by-step reasoning with web grounding (Perplexity Agent API, " + REASON_PRESET + " effort level). " +
         "Best for: math, logic, comparisons, complex arguments, and tasks requiring chain-of-thought. " +
         "Returns a reasoned response with numbered citations. " +
         "Supports filtering by recency (hour/day/week/month/year), domain restrictions, and search token budgets. " +
@@ -883,17 +901,36 @@ export function createPerplexityServer(serviceOrigin?: string, serverOptions?: P
   );
 
   const searchInputSchema = {
-    query: z.string().describe("Search query string"),
-    max_results: z.number().min(1).max(20).optional()
-      .describe("Maximum number of results to return (1-20, default: 10)"),
-    max_tokens_per_page: z.number().min(256).max(2048).optional()
-      .describe("Maximum tokens to extract per webpage (default: 1024)"),
+    query: z.union([z.string(), z.array(z.string()).min(1).max(5)])
+      .describe("Search query string, or an array of 1-5 query strings. max_results applies to the combined results of all queries."),
+    max_results: z.number().int().min(1).max(50).optional()
+      .describe("Maximum number of results to return (1-20 for 'web' and 'fast', 1-50 for 'people', default: 10)"),
+    max_tokens_per_page: z.number().int().min(1).max(1_000_000).optional()
+      .describe("Maximum tokens to extract per webpage (1-1000000, default: 1024)"),
     country: z.string().optional()
       .describe("ISO 3166-1 alpha-2 country code for regional results (e.g., 'US', 'GB')"),
+    latitude: z.number().min(-90).max(90).optional()
+      .describe("Latitude in degrees (-90 to 90). Send latitude and longitude together."),
+    longitude: z.number().min(-180).max(180).optional()
+      .describe("Longitude in degrees (-180 to 180). Send latitude and longitude together."),
     search_recency_filter: searchRecencyFilterField,
     search_domain_filter: searchDomainFilterField,
-    search_type: z.enum(["web", "fast"]).optional()
-      .describe("Search backend. 'web' (default) is the standard web search. 'fast' is lower latency and lower cost; prefer it for routine lookups inside agent loops, and keep 'web' for rare or ambiguous questions."),
+    search_type: z.enum(["web", "fast", "people"]).optional()
+      .describe("Search backend. 'web' (default) is the standard web search. 'fast' is lower latency and lower cost; prefer it for routine lookups inside agent loops, and keep 'web' for rare or ambiguous questions. 'people' searches for people and allows max_results up to 50."),
+    search_language_filter: z.array(z.string().length(2)).max(20).optional()
+      .describe("Return results in these languages, as ISO 639-1 codes (e.g., ['en', 'fr']). Up to 20 codes."),
+    search_after_date_filter: z.string().optional()
+      .describe("Return results published after this date (MM/DD/YYYY, e.g., '01/31/2026')"),
+    search_before_date_filter: z.string().optional()
+      .describe("Return results published before this date (MM/DD/YYYY)"),
+    last_updated_after_filter: z.string().optional()
+      .describe("Return results updated after this date (MM/DD/YYYY)"),
+    last_updated_before_filter: z.string().optional()
+      .describe("Return results updated before this date (MM/DD/YYYY)"),
+    snapshot_as_of: z.string().optional()
+      .describe("Search the web as of this RFC 3339 time with a time zone (e.g., '2026-11-01T00:00:00Z'). Use a time in the past 365 days. Cannot be combined with search_recency_filter, the date filters, or search_type 'people'."),
+    display_server_time: z.boolean().optional()
+      .describe("When true, the results end with the server processing time"),
   };
 
   const searchOutputSchema = {
@@ -907,7 +944,7 @@ export function createPerplexityServer(serviceOrigin?: string, serverOptions?: P
       description: "Search the web and return a ranked list of results with titles, URLs, snippets, and dates. " +
         "Best for: finding specific URLs, checking recent news, verifying facts, discovering sources. " +
         "Returns formatted results (title, URL, snippet, date) with no AI synthesis. " +
-        "Supports recency filters, domain restrictions, and a lower-latency fast search mode. " +
+        "Supports recency, date, and language filters, domain restrictions, people search, multiple queries in one call, and a lower-latency fast search mode. " +
         "For AI-generated answers with citations, use perplexity_ask instead.",
       inputSchema: searchInputSchema as any,
       outputSchema: searchOutputSchema as any,
@@ -919,22 +956,35 @@ export function createPerplexityServer(serviceOrigin?: string, serverOptions?: P
       },
     },
     async (args: any) => {
-      const { query, max_results, max_tokens_per_page, country, search_recency_filter, search_domain_filter, search_type } = args as {
-        query: string;
+      const {
+        query, max_results, max_tokens_per_page, country, latitude, longitude, search_recency_filter, search_domain_filter, search_type,
+        search_language_filter, search_after_date_filter, search_before_date_filter,
+        last_updated_after_filter, last_updated_before_filter, snapshot_as_of, display_server_time,
+      } = args as {
+        query: string | string[];
         max_results?: number;
         max_tokens_per_page?: number;
         country?: string;
         search_recency_filter?: "hour" | "day" | "week" | "month" | "year";
         search_domain_filter?: string[];
         search_type?: SearchType;
-      };
+      } & Omit<SearchOptions, "search_recency_filter" | "search_domain_filter" | "search_type">;
       const maxResults = typeof max_results === "number" ? max_results : 10;
       const maxTokensPerPage = typeof max_tokens_per_page === "number" ? max_tokens_per_page : 1024;
       const countryCode = typeof country === "string" ? country : undefined;
       const filters: SearchOptions = {
+        ...(latitude !== undefined && { latitude }),
+        ...(longitude !== undefined && { longitude }),
         ...(search_recency_filter && { search_recency_filter }),
         ...(search_domain_filter && { search_domain_filter }),
         ...(search_type && { search_type }),
+        ...(search_language_filter && { search_language_filter }),
+        ...(search_after_date_filter !== undefined && { search_after_date_filter }),
+        ...(search_before_date_filter !== undefined && { search_before_date_filter }),
+        ...(last_updated_after_filter !== undefined && { last_updated_after_filter }),
+        ...(last_updated_before_filter !== undefined && { last_updated_before_filter }),
+        ...(snapshot_as_of !== undefined && { snapshot_as_of }),
+        ...(display_server_time !== undefined && { display_server_time }),
       };
 
       const result = await performSearch(query, maxResults, maxTokensPerPage, countryCode, filters, serviceOrigin, serverOptions?.apiKey);
@@ -956,10 +1006,17 @@ export function createPerplexityServer(serviceOrigin?: string, serverOptions?: P
     highlights: z.object({
       query: z.string()
         .describe("What to look for in each page (1-1024 characters)"),
-      max_tokens_per_url: z.number().int().min(1).max(4096).optional()
-        .describe("Maximum length of each page's highlights in tokens (1-4096, default: 1024)"),
+      max_tokens_per_url: z.number().int().min(1).max(32768).optional()
+        .describe("Maximum length of each page's highlights in tokens (1-32768, default: 1024). The query and all subqueries share this budget."),
+      subqueries: z.array(z.string()).max(4).optional()
+        .describe("Up to 4 more things to find in each page (1-1024 characters each). query still picks the parts of each page that highlights come from; subqueries help choose the passages kept inside those parts."),
     }).strict().optional()
       .describe("Settings for the 'highlights' format. Whenever you set this, also set formats to include 'highlights' (e.g., formats: ['highlights']). A request that sets highlights fails if formats is omitted or does not include 'highlights'."),
+    markdown: z.object({
+      inline_links: z.boolean().optional()
+        .describe("When true, links in the Markdown are written as [text](absolute URL) instead of only their text (default: false). Cannot be combined with snapshot_as_of."),
+    }).strict().optional()
+      .describe("Settings for the 'markdown' format. Allowed only when formats includes 'markdown' or is omitted."),
     if_modified_since: z.string().optional()
       .describe("A metadata last_modified value from an earlier result, in IMF-fixdate form (e.g., 'Thu, 03 Dec 1992 08:37:20 GMT'). Requires exactly one URL and max_age_seconds 0. A page that has not changed returns status not_modified and no content."),
     max_age_seconds: z.number().int().min(0).max(63072000).optional()
@@ -968,8 +1025,8 @@ export function createPerplexityServer(serviceOrigin?: string, serverOptions?: P
       .describe("When true, read only stored copies and never fetch live (default: false). A URL with no stored copy returns status no_content. Requires max_age_seconds above 0. Cannot be combined with snapshot_as_of."),
     snapshot_as_of: z.string().optional()
       .describe("Return each page as stored at or before this RFC 3339 time with a time zone (e.g., '2026-11-01T00:00:00Z'). Must not be in the future or more than 365 days ago. Never fetches live. Cannot be combined with max_age_seconds, cache_only, or if_modified_since."),
-    timeout_ms: z.number().int().min(1000).max(110000).optional()
-      .describe("Time budget in milliseconds for fetching the pages (1000-110000). A URL that does not finish in time returns status crawl_timeout."),
+    timeout_ms: z.number().int().min(1000).max(120000).optional()
+      .describe("Time budget for the whole request, including highlights and criteria (1,000 to 120,000 ms, default: 120,000). Highlights, criteria or snapshot_as_of may require a higher minimum. A budget below the minimum returns HTTP 400. A page that times out during fetching returns status crawl_timeout."),
     // Zod drops a record key named __proto__, so the question would not reach
     // the API. Reject it instead of sending a different request.
     criteria: z.record(z.string().refine((id) => id !== "__proto__", "'__proto__' cannot be used as a question ID in this tool"), z.object({

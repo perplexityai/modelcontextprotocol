@@ -101,6 +101,12 @@ describe("Perplexity MCP Server", () => {
       expect(formatted).toContain("Test Result 2");
     });
 
+    it.each(["", "   "])("should use the URL as the heading for a blank title %j", (title) => {
+      const url = "https://example.com/page";
+      const formatted = formatSearchResults({ results: [{ title, url }] });
+      expect(formatted).toContain(`1. **${url}**`);
+    });
+
     it("should handle empty results", () => {
       const mockData = { results: [] };
       const formatted = formatSearchResults(mockData);
@@ -115,7 +121,7 @@ describe("Perplexity MCP Server", () => {
   });
 
   describe("performAgentResponse", () => {
-    it("should send a streaming preset request and return the answer text", async () => {
+    it("should send a streaming effort request and return the answer text", async () => {
       global.fetch = vi
         .fn()
         .mockResolvedValue(sseResponse([completedEvent("This is a test response")]));
@@ -130,12 +136,12 @@ describe("Perplexity MCP Server", () => {
           headers: {
             "Content-Type": "application/json",
             Authorization: "Bearer test-api-key",
-            "User-Agent": "perplexity-mcp/1.5.0",
+            "User-Agent": "perplexity-mcp/1.5.1",
             "X-Source": "pplx-mcp-server",
-            "X-Pplx-Integration": "perplexity-mcp/1.5.0",
+            "X-Pplx-Integration": "perplexity-mcp/1.5.1",
           },
           body: JSON.stringify({
-            preset: "fast",
+            effort: "fast",
             input: [{ type: "message", role: "user", content: "test question" }],
             stream: true,
           }),
@@ -241,7 +247,8 @@ describe("Perplexity MCP Server", () => {
         (global.fetch as ReturnType<typeof vi.fn>).mock.calls[0][1].body as string
       );
       expect(body.tools).toBeUndefined();
-      expect(body.preset).toBe("medium");
+      expect(body.effort).toBe("medium");
+      expect(body).not.toHaveProperty("preset");
     });
 
     it("should emit progress updates from reasoning events", async () => {
@@ -332,6 +339,23 @@ describe("Perplexity MCP Server", () => {
 
       await expect(performAgentResponse(TEST_MESSAGES, "fast")).rejects.toThrow(
         "Perplexity API error: model unavailable"
+      );
+    });
+
+    it("should return the partial answer of an incomplete response", async () => {
+      const event = completedEvent("Partial answer");
+      const response = event.response as Record<string, unknown>;
+      global.fetch = vi.fn().mockResolvedValue(
+        sseResponse([
+          {
+            type: "response.incomplete",
+            response: { ...response, status: "incomplete", incomplete_details: { reason: "max_output_tokens" } },
+          },
+        ])
+      );
+
+      await expect(performAgentResponse(TEST_MESSAGES, "fast")).resolves.toBe(
+        "Partial answer\n\n[The answer is incomplete. Reason: max_output_tokens]"
       );
     });
 
@@ -766,6 +790,44 @@ describe("Perplexity MCP Server", () => {
       );
     });
 
+    it("should send a query array and the Search API filters", async () => {
+      global.fetch = vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({ results: [], server_time: "0.090s" }),
+      } as Response);
+
+      const result = await performSearch(["first query", "second query"], 30, 1, undefined, {
+        search_type: "people",
+        search_language_filter: ["en"],
+        search_after_date_filter: "01/01/2026",
+        search_before_date_filter: "12/01/2026",
+        last_updated_after_filter: "02/01/2026",
+        last_updated_before_filter: "12/10/2026",
+        snapshot_as_of: "2026-11-01T00:00:00Z",
+        display_server_time: true,
+      });
+
+      expect(result).toContain("Server time: 0.090s");
+      expect(global.fetch).toHaveBeenCalledWith(
+        SEARCH_URL,
+        expect.objectContaining({
+          body: JSON.stringify({
+            query: ["first query", "second query"],
+            max_results: 30,
+            max_tokens_per_page: 1,
+            search_type: "people",
+            search_language_filter: ["en"],
+            search_after_date_filter: "01/01/2026",
+            search_before_date_filter: "12/01/2026",
+            last_updated_after_filter: "02/01/2026",
+            last_updated_before_filter: "12/10/2026",
+            snapshot_as_of: "2026-11-01T00:00:00Z",
+            display_server_time: true,
+          }),
+        })
+      );
+    });
+
     it("should handle search API errors", async () => {
       global.fetch = vi.fn().mockResolvedValue({
         ok: false,
@@ -863,12 +925,13 @@ describe("Perplexity MCP Server", () => {
       const request = {
         urls: ["https://example.com/a", "https://example.com/b"],
         formats: ["markdown", "html", "links", "highlights"] as const,
-        highlights: { query: "pricing", max_tokens_per_url: 64 },
+        highlights: { query: "pricing", max_tokens_per_url: 64, subqueries: ["plans"] },
+        markdown: { inline_links: true },
         if_modified_since: "Thu, 03 Dec 1992 08:37:20 GMT",
         max_age_seconds: 0,
         cache_only: false,
         snapshot_as_of: "2026-11-01T00:00:00Z",
-        timeout_ms: 110000,
+        timeout_ms: 120000,
         criteria: {
           is_docs: {
             type: "noul" as const,
@@ -1022,6 +1085,25 @@ describe("Perplexity MCP Server", () => {
       );
     });
 
+    it("should show a scoring failure next to a scored page", () => {
+      const formatted = formatContextResults({
+        results: [
+          {
+            url: "https://example.com/scored",
+            status: { type: "ok" },
+            criteria: { is_docs: { type: "noul", noul: 0.95 } },
+          },
+          {
+            url: "https://example.com/unscored",
+            status: { type: "transient_error", message: "Scoring failed." },
+          },
+        ],
+      });
+
+      expect(formatted).toContain("1. URL: https://example.com/scored\n   Status: ok\n   Criteria:\n     is_docs: noul 0.95\n");
+      expect(formatted).toContain("2. URL: https://example.com/unscored\n   Status: transient_error\n   Message: Scoring failed.\n");
+    });
+
     it("should render failed and partial results without leaking 'undefined' or 'null'", () => {
       const formatted = formatContextResults({
         results: [
@@ -1037,7 +1119,6 @@ describe("Perplexity MCP Server", () => {
             markdown: null,
             links: [],
             criteria: null,
-            criteria_error: "timeout",
           },
         ],
         usage: { fetched_urls: 1, cost: null, criteria: { input_tokens: 0 } },
@@ -1045,7 +1126,6 @@ describe("Perplexity MCP Server", () => {
 
       expect(formatted).toContain("Status: crawl_failed\n   Status code: 404\n   Message: The page could not be fetched.\n");
       expect(formatted).toContain("2. URL: not a url\n   Status: invalid_url\n\n");
-      expect(formatted).toContain("Criteria error: timeout");
       expect(formatted).toContain("Links (0):");
       expect(formatted).toContain("Criteria input tokens: 0");
       expect(formatted).not.toContain("undefined");
