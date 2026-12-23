@@ -157,6 +157,57 @@ async function makeApiRequest(
   return response;
 }
 
+/**
+ * Make a non-streamed API request and read its JSON body, with
+ * PERPLEXITY_TIMEOUT_MS bounding the whole call. makeApiRequest's own timer
+ * only covers the time to response headers, so without this a response whose
+ * body never finishes would leave the tool call hanging forever.
+ */
+async function requestJson<T>(
+  endpoint: string,
+  body: Record<string, unknown>,
+  serviceOrigin: string | undefined,
+  signal: AbortSignal | undefined,
+  apiKey: ApiKeyProvider | undefined,
+  parse: (json: unknown) => T,
+  apiName: string,
+): Promise<T> {
+  const TIMEOUT_MS = parseInt(process.env.PERPLEXITY_TIMEOUT_MS || "300000", 10);
+  const deadline = new AbortController();
+  const timeoutId = setTimeout(() => deadline.abort(), TIMEOUT_MS);
+  const abortDeadline = () => deadline.abort();
+  if (signal) {
+    if (signal.aborted) {
+      deadline.abort();
+    } else {
+      signal.addEventListener("abort", abortDeadline, { once: true });
+    }
+  }
+  try {
+    const response = await makeApiRequest(endpoint, body, serviceOrigin, deadline.signal, apiKey);
+    try {
+      return parse(await response.json());
+    } catch (error) {
+      if (deadline.signal.aborted) {
+        throw error;
+      }
+      throw new Error(`Failed to parse JSON response from Perplexity ${apiName} API: ${error}`);
+    }
+  } catch (error) {
+    if (signal?.aborted) {
+      // The caller knows whether its signal meant cancellation or deadline.
+      throw error;
+    }
+    if (deadline.signal.aborted) {
+      throw new Error(`Request timeout: Perplexity API did not respond within ${TIMEOUT_MS}ms. Consider increasing PERPLEXITY_TIMEOUT_MS.`);
+    }
+    throw error;
+  } finally {
+    clearTimeout(timeoutId);
+    signal?.removeEventListener("abort", abortDeadline);
+  }
+}
+
 /** Best-effort cancellation of an agent run so an abandoned request stops billing. */
 export async function cancelAgentResponse(responseId: string, serviceOrigin?: string, apiKey?: ApiKeyProvider): Promise<void> {
   try {
@@ -538,15 +589,10 @@ export async function performSearch(
     ...(filters?.display_server_time !== undefined && { display_server_time: filters.display_server_time }),
   };
 
-  const response = await makeApiRequest("search", body, serviceOrigin, undefined, apiKey);
-
-  let data: SearchResponse;
-  try {
-    const json = await response.json();
-    data = SearchResponseSchema.parse(json);
-  } catch (error) {
-    throw new Error(`Failed to parse JSON response from Perplexity Search API: ${error}`);
-  }
+  const data: SearchResponse = await requestJson(
+    "search", body, serviceOrigin, undefined, apiKey,
+    (json) => SearchResponseSchema.parse(json), "Search",
+  );
 
   return formatSearchResults(data);
 }
@@ -619,15 +665,10 @@ export async function performContext(
 ): Promise<string> {
   // Let the API apply its defaults. timeout_ms covers the whole request,
   // including highlights and criteria scoring.
-  const response = await makeApiRequest("v1/context", { ...request }, serviceOrigin, signal, apiKey);
-
-  let data: ContextResponse;
-  try {
-    const json = await response.json();
-    data = ContextResponseSchema.parse(json);
-  } catch (error) {
-    throw new Error(`Failed to parse JSON response from Perplexity Context API: ${error}`);
-  }
+  const data: ContextResponse = await requestJson(
+    "v1/context", { ...request }, serviceOrigin, signal, apiKey,
+    (json) => ContextResponseSchema.parse(json), "Context",
+  );
 
   return formatContextResults(data);
 }
