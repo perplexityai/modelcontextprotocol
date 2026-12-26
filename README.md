@@ -95,6 +95,10 @@ For manual setup, these clients all use the same `mcpServers` structure:
 }
 ```
 
+> [!NOTE]
+> For team or production setups, pin an exact version you have reviewed (e.g. `@perplexity-ai/mcp-server@<version>`) instead of running the unpinned package, to reduce supply-chain risk.
+> Keep `PERPLEXITY_API_KEY` out of plaintext `mcp.json` files; use an environment variable or secret manager supported by your client instead.
+
 ### Proxy Setup (For Corporate Networks)
 
 If you are running this server at work—especially behind a company firewall or proxy—you may need to tell the program how to send its internet traffic through your network's proxy. Follow these steps:
