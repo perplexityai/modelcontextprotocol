@@ -147,6 +147,9 @@ async function makeApiRequest(
     try {
       errorText = await response.text();
     } catch (parseError) {
+      if (signal?.aborted) {
+        throw parseError;
+      }
       errorText = "Unable to parse error response";
     }
     throw new Error(
