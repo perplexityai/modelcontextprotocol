@@ -1,6 +1,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { fetch as undiciFetch, ProxyAgent } from "undici";
+import { SseParser } from "fetch-sse-kit";
 import type {
   Message,
   AgentResponse,
@@ -183,10 +184,7 @@ export async function consumeAgentStream(
   }
 
   const reader = (body as ReadableStream<Uint8Array>).getReader();
-  const decoder = new TextDecoder();
 
-  let buffer = "";
-  let eventName: string | undefined;
   let responseId: string | undefined;
   let finalResponse: unknown;
   let streamError: string | undefined;
@@ -248,43 +246,37 @@ export async function consumeAgentStream(
   // discard an already-received (and billed) answer.
   const isTerminal = () => finalResponse !== undefined || streamError !== undefined;
 
+  const parser = new SseParser({
+    onEvent: (msg) => {
+      if (isTerminal()) return;
+      const data = msg.data.trim();
+      if (!data || data === "[DONE]") return;
+
+      try {
+        const parsed = JSON.parse(data) as Record<string, unknown>;
+        const explicitEvent = msg.event !== "message" ? msg.event : undefined;
+        const type = typeof parsed.type === "string" ? parsed.type : explicitEvent;
+        if (type) {
+          handleEvent(type, parsed);
+        }
+      } catch {
+        // Skip malformed JSON chunks (e.g. non-JSON status frames)
+      }
+    },
+  });
+
   try {
     while (!isTerminal()) {
       const { done, value } = await reader.read();
-      if (done) break;
-
-      buffer += decoder.decode(value, { stream: true });
-
-      const lines = buffer.split("\n");
-      // Keep the last potentially incomplete line in the buffer
-      buffer = lines.pop() || "";
-
-      for (const line of lines) {
-        const trimmed = line.trim();
-        if (!trimmed) {
-          eventName = undefined;
-          continue;
+      if (done) {
+        parser.flush();
+        if (!isTerminal()) {
+          parser.feed("\n");
         }
-        if (trimmed.startsWith("event:")) {
-          eventName = trimmed.slice("event:".length).trim();
-          continue;
-        }
-        if (!trimmed.startsWith("data:")) continue;
-
-        const data = trimmed.slice("data:".length).trim();
-        if (data === "[DONE]") continue;
-
-        try {
-          const parsed = JSON.parse(data) as Record<string, unknown>;
-          const type = typeof parsed.type === "string" ? parsed.type : eventName;
-          if (type) {
-            handleEvent(type, parsed);
-          }
-        } catch {
-          // Skip malformed JSON chunks (e.g. keep-alive pings)
-        }
-        if (isTerminal()) break;
+        break;
       }
+
+      parser.feed(value);
     }
     if (isTerminal()) {
       void reader.cancel().catch(() => {});

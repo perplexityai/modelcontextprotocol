@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import {
+  consumeAgentStream,
   extractAgentText,
   formatAgentResponseText,
   getProxyUrl,
@@ -392,5 +393,69 @@ describe("createPerplexityServer tools/list schemas", () => {
     }
     await client.close();
     await server.close();
+  });
+
+  describe("consumeAgentStream SSE framing", () => {
+    it("parses multi-line data: SSE frames per WHATWG specification", async () => {
+      const completedPayload = JSON.stringify({
+        type: "response.completed",
+        response: {
+          id: "resp_multiline",
+          status: "completed",
+          output: [
+            {
+              type: "message",
+              role: "assistant",
+              content: [{ type: "output_text", text: "Multi-line SSE answer" }],
+            },
+          ],
+        },
+      }, null, 2);
+      const sseMultiLine =
+        completedPayload
+          .split("\n")
+          .map((line) => `data: ${line}`)
+          .join("\r\n") + "\r\n\r\ndata: [DONE]\r\n\r\n";
+
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          const bytes = new TextEncoder().encode(sseMultiLine);
+          // Split mid-CRLF across chunks as well
+          controller.enqueue(bytes.subarray(0, 25));
+          controller.enqueue(bytes.subarray(25));
+          controller.close();
+        },
+      });
+
+      const parsed = await consumeAgentStream({ ok: true, body: stream } as unknown as Response);
+      expect(extractAgentText(parsed)).toBe("Multi-line SSE answer");
+    });
+
+    it("flushes a final completed SSE frame when the stream closes at EOF without a trailing newline", async () => {
+      const raw = `data: ${JSON.stringify({
+        type: "response.completed",
+        response: {
+          id: "resp_eof_no_newline",
+          status: "completed",
+          output: [
+            {
+              type: "message",
+              role: "assistant",
+              content: [{ type: "output_text", text: "Recovered at EOF" }],
+            },
+          ],
+        },
+      })}`;
+
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode(raw));
+          controller.close();
+        },
+      });
+
+      const parsed = await consumeAgentStream({ ok: true, body: stream } as unknown as Response);
+      expect(extractAgentText(parsed)).toBe("Recovered at EOF");
+    });
   });
 });
